@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-inbox-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-inbox-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
 process.env.WA_AUTH_DIR = path.join(tmp, 'wa');
 process.env.GMAPS_JOBS_FILE = path.join(tmp, 'jobs.json');
@@ -33,7 +33,7 @@ before(async () => {
   stage = db.prepare('SELECT id FROM stages WHERE project_id = ? LIMIT 1').get(pid).id;
   leadId = 'lead_inbox1';
   db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, stage_id, created_at, project_id) VALUES (?, 'Sara Shop', '+966 50 000 0001', 1, ?, ?, ?)`).run(leadId, stage, Date.now(), pid);
-  G.saveLimits(pid, { windowStartHour: 0, windowEndHour: 24, blockFridayMorning: false, warmup: false });
+  G.saveLimits(pid, { windowStartHour: 0, windowEndHour: 24, blockFridayMorning: false, fridayOffKsa: false, warmup: false });
   I._setTransport({
     ready: () => true,
     exists: async () => true,
@@ -168,14 +168,41 @@ test('replying in a chat sends, records who sent it, and counts towards the limi
   assert.equal(G.counts(pid).lastHour, before + 1);
 });
 
-test('replies are allowed outside sending hours; a hard stop still blocks them', async () => {
+test('replies are allowed outside sending hours; while paused or restricted only to people who wrote in the last 24 h', async () => {
   G.saveLimits(pid, { windowStartHour: 3, windowEndHour: 4 });
   const nightTime = new Date(); nightTime.setHours(12, 0, 0, 0);
   await I.sendInChat({ projectId: pid, chatId: chatOf().id, text: 'Reply at noon', now: nightTime.getTime() });
   G.saveLimits(pid, { windowStartHour: 0, windowEndHour: 24 });
-  db.prepare('UPDATE wa_number SET paused_until = ? WHERE project_id = ?').run(Date.now() + 3600000, pid);
-  await assert.rejects(() => I.sendInChat({ projectId: pid, chatId: chatOf().id, text: 'blocked' }), (e) => e.status === 409 && /hard stop/.test(e.message));
-  db.prepare('UPDATE wa_number SET paused_until = 0 WHERE project_id = ?').run(pid);
+  G._setReplyDelayMs([0, 0]);
+  try {
+    db.prepare('UPDATE wa_number SET paused_until = ? WHERE project_id = ?').run(Date.now() + 3600000, pid);
+    await I.sendInChat({ projectId: pid, chatId: chatOf().id, text: 'still answering a recent message' });
+    // Their last message is older than 24 h: a "reply" now would be unsolicited
+    db.prepare("UPDATE wa_inbox_messages SET at = at - 2 * 86400000 WHERE chat_id = ? AND direction = 'in'").run(chatOf().id);
+    db.prepare('UPDATE wa_sends SET replied_at = replied_at - 2 * 86400000 WHERE project_id = ? AND replied_at IS NOT NULL').run(pid);
+    await assert.rejects(() => I.sendInChat({ projectId: pid, chatId: chatOf().id, text: 'blocked' }), (e) => e.status === 409 && /last 24 h/.test(e.message));
+    db.prepare('UPDATE wa_number SET paused_until = 0, restricted_until = ? WHERE project_id = ?').run(Date.now() + 3600000, pid);
+    await assert.rejects(() => I.sendInChat({ projectId: pid, chatId: chatOf().id, text: 'blocked' }), (e) => e.status === 409 && /restricted/.test(e.message));
+  } finally {
+    db.prepare("UPDATE wa_inbox_messages SET at = at + 2 * 86400000 WHERE chat_id = ? AND direction = 'in' AND at < ?").run(chatOf().id, Date.now() - 86400000);
+    db.prepare('UPDATE wa_number SET paused_until = 0, restricted_until = NULL, rewarm_until = NULL WHERE project_id = ?').run(pid);
+    G._setReplyDelayMs([20000, 90000]);
+  }
+});
+
+test('answering someone who just wrote is never blocked as "already messaged today" (even across chats)', async () => {
+  // We messaged them today, they answered in a different chat row (WhatsApp may split a person into a LID chat)
+  const phone = '966500000031';
+  const older = () => db.prepare('UPDATE wa_sends SET sent_at = sent_at - 120000 WHERE project_id = ?').run(pid); // keep the per-minute cap out of it
+  older();
+  G.recordSent({ projectId: pid, phone, waMsgId: 'TR1', text: 'Hi, do you take orders?', newChat: true });
+  const chat = I.openChatFor(pid, phone);
+  G._onIncoming(pid, phone, 'Yes we do, tell me more');
+  sentLog = [];
+  older();
+  await I.sendInChat({ projectId: pid, chatId: chat.id, text: 'Great, here are the details' });
+  assert.equal(sentLog.length, 1);
+  older();
 });
 
 test('a first message follows the broadcast rules: daily new-chat cap and sending hours', async () => {
@@ -266,7 +293,7 @@ test('a contact from another workspace is never linked', () => {
 
 test('an old install with legacy wa_chats / wa_messages tables migrates, and they are left alone', async () => {
   const { spawnSync } = await import('node:child_process');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-legacy-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-legacy-'));
   const file = path.join(dir, 'old.db');
   const setup = new (db.constructor)(file);
   setup.exec(`CREATE TABLE wa_chats (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, wa_jid TEXT NOT NULL);

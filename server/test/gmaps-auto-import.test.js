@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-gmaps-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-gmaps-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
 process.env.WA_AUTH_DIR = path.join(tmp, 'wa');
 process.env.GMAPS_JOBS_FILE = path.join(tmp, 'jobs.json');

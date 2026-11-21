@@ -2,9 +2,9 @@ import { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   DownloadSimple, UploadSimple, FileCsv, ClipboardText,
-  Tag, WhatsappLogo, Signpost, GearSix, UsersThree, Lock, UserCircle, ChartLine, Kanban, SlidersHorizontal, Plugs
+  Tag, WhatsappLogo, Signpost, GearSix, UsersThree, Lock, UserCircle, ChartLine, Kanban, SlidersHorizontal, Plugs, Sparkle, ArrowsClockwise
 } from '@phosphor-icons/react'
-import { exportBackup, importBackup, exportCSV, getSettings, saveSetting, getStats } from '../api'
+import { exportBackup, importBackup, exportCSV, getSettings, saveSetting, getStats, changePassword } from '../api'
 import TagsView from './Tags'
 import Stages from './Stages'
 import WhatsAppPage from './WhatsAppPage'
@@ -13,8 +13,10 @@ import Accounts from './Accounts'
 import DashboardConfig from './DashboardConfig'
 import PipelineSettings from './PipelineSettings'
 import CustomFieldsSettings from './CustomFieldsSettings'
-import ClaudeConnect from './ClaudeConnect'
+import AiConnect from './AiConnect'
+import AiSettings from './AiSettings'
 import WaSafety from './WaSafety'
+import FollowUpSettings from './FollowUpSettings'
 import { can } from '../permissions'
 
 const TIMEZONES = [
@@ -39,7 +41,9 @@ const NAV = [
   { id: 'whatsapp', label: 'WhatsApp', icon: WhatsappLogo, perms: ['whatsapp.view', 'whatsapp.control', 'templates.view', 'templates.edit'] },
   { id: 'team', label: 'Team', icon: UsersThree, perms: ['accounts.view', 'accounts.manage'] },
   { id: 'backup', label: 'Backup', icon: ClipboardText, perms: ['settings.edit'] },
-  { id: 'claude', label: 'Claude (MCP)', icon: Plugs, perms: [] },
+  { id: 'followups', label: 'Follow-ups & email', icon: ArrowsClockwise, perms: ['settings.edit'] },
+  { id: 'ai', label: 'AI', icon: Sparkle, perms: ['settings.edit'] },
+  { id: 'mcp', label: 'AI assistants (MCP)', icon: Plugs, perms: [] },
 ]
 
 export default function Settings({ user, ...props }) {
@@ -50,6 +54,7 @@ export default function Settings({ user, ...props }) {
   })
   const [countryCode, setCountryCode] = useState('')
   const [showCompanies, setShowCompanies] = useState(false)
+  const [showClock, setShowClock] = useState(false)
   const [timezone, setTimezone] = useState('UTC')
   const [metrics, setMetrics] = useState([])
   const jsonInputRef = useRef(null)
@@ -61,6 +66,7 @@ export default function Settings({ user, ...props }) {
         const s = await getSettings()
         if (s.country_code) setCountryCode(s.country_code)
         setShowCompanies(s.show_companies === '1')
+        setShowClock(s.show_clock === '1')
         if (s.timezone) setTimezone(s.timezone)
       } catch {}
       try {
@@ -84,7 +90,7 @@ export default function Settings({ user, ...props }) {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `leaddesk-backup-${new Date().toISOString().slice(0, 10)}.json`
+      a.download = `pingo-backup-${new Date().toISOString().slice(0, 10)}.json`
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
@@ -128,7 +134,7 @@ export default function Settings({ user, ...props }) {
                 </button>
               </div>
             </Section>
-            <Section title="Menu" desc="Companies are only useful when one business has several contacts. Hiding the page keeps the data, and contacts still show their company.">
+            <Section title="Layout" desc="Companies are only useful when one business has several contacts. Hiding the page keeps the data, and contacts still show their company.">
               <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                 <input type="checkbox" checked={showCompanies} className="accent-emerald-500"
                   onChange={async e => {
@@ -138,6 +144,16 @@ export default function Settings({ user, ...props }) {
                     catch { setShowCompanies(!on); showToast('Failed to save.', true) }
                   }} />
                 Show Companies in the menu
+              </label>
+              <label className="flex items-center gap-2 mt-2 text-xs text-zinc-700 dark:text-zinc-300">
+                <input type="checkbox" checked={showClock} className="accent-emerald-500"
+                  onChange={async e => {
+                    const on = e.target.checked
+                    setShowClock(on)
+                    try { await saveSetting('show_clock', on ? '1' : '0'); refresh() }
+                    catch { setShowClock(!on); showToast('Failed to save.', true) }
+                  }} />
+                Show the clock bar at the top (time in the workspace timezone)
               </label>
             </Section>
             <Section title="Phone Format" desc="Set your country code so imported phone numbers are formatted correctly.">
@@ -158,7 +174,9 @@ export default function Settings({ user, ...props }) {
           </div>
         )
       case 'account': return <AccountProfile user={user} showToast={showToast} />
-      case 'claude': return <ClaudeConnect showToast={showToast} />
+      case 'followups': return <FollowUpSettings showToast={showToast} />
+      case 'ai': return <AiSettings showToast={showToast} />
+      case 'mcp': return <AiConnect showToast={showToast} />
       case 'tags': return <TagsView {...props} />
       case 'stages': return <Stages {...props} />
       case 'fields': return (
@@ -291,16 +309,12 @@ function AccountProfile({ user, showToast }) {
 
   const handleChangePassword = async () => {
     if (newPass !== confirmPass) { showToast('Passwords do not match.', true); return }
-    if (newPass.length < 4) { showToast('Password too short.', true); return }
+    if (newPass.length < 8) { showToast('Use at least 8 characters.', true); return }
     try {
-      const res = await fetch(`/api/accounts/${user.id}/change-password`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
-        body: JSON.stringify({ password: newPass }),
-      })
-      if (!res.ok) throw new Error()
+      await changePassword(user.id, newPass)
       showToast('Password changed.')
       setNewPass(''); setConfirmPass('')
-    } catch { showToast('Failed to change password.', true) }
+    } catch (err) { showToast(err.message || 'Failed to change password.', true) }
   }
 
   return (

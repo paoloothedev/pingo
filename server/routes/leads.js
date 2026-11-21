@@ -6,6 +6,11 @@ import { ownedIds, isOwned, isProjectMember } from '../lib/scope.js';
 import { pageParams, runPaged, groupBy, sendList } from '../lib/paginate.js';
 import { validateCustom, customFilterSql } from '../lib/customFields.js';
 import { findDuplicates, mergeContacts } from '../lib/merge.js';
+import { SCORED_LEADS_SQL, qualityFields, scoredLead } from '../lib/leadQuality.js';
+import { removeRecordLinks } from '../lib/activities.js';
+import { TEMPERATURES, assetsSent, syncMeetingTask, getFollowupSettings } from '../lib/followups.js';
+import { checkPhones, getStatus } from '../whatsapp.js';
+import { applyWaResults, toRating, toCount } from '../lib/waCheck.js';
 import multer from 'multer';
 import { parse } from 'csv-parse/sync';
 import fs from 'fs';
@@ -49,12 +54,51 @@ function contactFields(body, projectId, { existing = {}, create = false } = {}) 
   if (body.do_not_contact !== undefined) sets.do_not_contact = body.do_not_contact ? 1 : 0;
   if (body.category !== undefined) sets.category = String(body.category ?? '').trim().slice(0, 120) || null;
   if (body.message !== undefined) sets.message = String(body.message ?? '').slice(0, MESSAGE_MAX);
+  // Follow-ups (migration 025)
+  if (body.followup_message !== undefined) sets.followup_message = String(body.followup_message ?? '').slice(0, MESSAGE_MAX);
+  for (const col of ['next_followup_at', 'meeting_at']) {
+    if (body[col] === undefined) continue;
+    const v = toTimestamp(body[col]);
+    if (v === undefined) return { error: `${col}: give a date (ISO text or epoch ms), or null` };
+    sets[col] = v;
+  }
+  if (body.followups_sent !== undefined) {
+    const n = Number(body.followups_sent);
+    if (!Number.isInteger(n) || n < 0 || n > 100) return { error: 'followups_sent must be a whole number 0–100' };
+    sets.followups_sent = n;
+  }
+  if (body.temperature !== undefined) {
+    const t = body.temperature === null || body.temperature === '' ? null : String(body.temperature).toLowerCase();
+    if (t !== null && !TEMPERATURES.includes(t)) return { error: `temperature must be one of ${TEMPERATURES.join(', ')} (or null)` };
+    sets.temperature = t;
+  }
+  if (body.next_step !== undefined) sets.next_step = String(body.next_step ?? '').slice(0, 500);
+  if (body.offer_quoted !== undefined) sets.offer_quoted = String(body.offer_quoted ?? '').slice(0, 500);
+  if (body.segment !== undefined) sets.segment = String(body.segment ?? '').trim().slice(0, 60);
+  if (body.meeting_link !== undefined) {
+    const u = String(body.meeting_link ?? '').trim().slice(0, 1000);
+    if (u && !/^https?:\/\//i.test(u)) return { error: 'Meeting link must start with http:// or https://' };
+    sets.meeting_link = u;
+  }
+  if (body.followup_template_id !== undefined) {
+    const t = body.followup_template_id || null;
+    if (t && !getDB().prepare('SELECT 1 FROM followup_templates WHERE id = ? AND project_id = ?').get(t, projectId)) return { error: 'Invalid follow-up template' };
+    sets.followup_template_id = t;
+  }
   if (body.custom !== undefined || create) {
     const v = validateCustom(projectId, 'contact', body.custom, existing, { create });
     if (v.error) return { error: v.error };
     sets.custom = JSON.stringify(v.value);
   }
   return { sets };
+}
+
+// A date from the API: epoch ms, ISO text or YYYY-MM-DD; null/'' clears it. undefined = not a date.
+export function toTimestamp(v) {
+  if (v === null || v === '') return null;
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? Math.round(v) : undefined;
+  const t = Date.parse(String(v));
+  return Number.isFinite(t) ? t : undefined;
 }
 
 function applySets(db, id, sets) {
@@ -71,9 +115,9 @@ function parseCustom(l) {
 router.get('/', requirePermission('leads.view'), (req, res) => {
   const db = getDB();
   const projectId = req.project.id;
-  const { search, stage, verified, phoneStatus, campaignUse, hasSocial, status, tag, tagNot, tagMode, sortBy, sortOrder, lifecycle, owner, source, company, hasMessage, category } = req.query;
+  const { search, stage, ready, waStatus, minScore, phoneStatus, campaignUse, hasSocial, status, tag, tagNot, tagMode, sortBy, sortOrder, lifecycle, owner, source, company, hasMessage, category } = req.query;
 
-  let sql = 'SELECT * FROM leads WHERE project_id = ?';
+  let sql = SCORED_LEADS_SQL;
   const params = [projectId];
 
   if (status) {
@@ -112,8 +156,11 @@ router.get('/', requirePermission('leads.view'), (req, res) => {
   const cfFilter = customFilterSql(projectId, 'contact', req.query);
   sql += cfFilter.sql; params.push(...cfFilter.params);
 
-  if (verified === 'yes') { sql += ' AND verified = 1'; }
-  else if (verified === 'no') { sql += ' AND verified = 0'; }
+  if (ready === 'yes') sql += ' AND ready = 1';
+  else if (ready === 'no') sql += ' AND ready = 0';
+  if (waStatus === 'yes' || waStatus === 'no') { sql += ' AND wa_status = ?'; params.push(waStatus); }
+  else if (waStatus === 'unknown') sql += ' AND wa_status IS NULL';
+  if (parseInt(minScore) > 0) { sql += ' AND score >= ?'; params.push(parseInt(minScore)); }
 
   if (phoneStatus === 'valid') { sql += ' AND phone_valid = 1'; }
   else if (phoneStatus === 'invalid') { sql += ' AND phone_valid = 0'; }
@@ -150,7 +197,7 @@ router.get('/', requirePermission('leads.view'), (req, res) => {
     }
   }
 
-  const sortCols = ['name', 'phone', 'created_at', 'dead_at', 'verified', 'phone_valid', 'updated_at', 'lifecycle'];
+  const sortCols = ['name', 'phone', 'created_at', 'dead_at', 'score', 'phone_valid', 'updated_at', 'lifecycle'];
   const col = sortCols.includes(sortBy) ? sortBy : 'created_at';
   const dir = sortOrder === 'asc' ? 'ASC' : 'DESC';
   sql += ` ORDER BY ${col} ${dir}`;
@@ -173,9 +220,9 @@ router.get('/', requirePermission('leads.view'), (req, res) => {
   const companyIds = [...new Set(leads.map(l => l.company_id).filter(Boolean))];
   const companiesBy = groupBy(db, companyIds, ph => `SELECT id AS k, id, name FROM companies WHERE id IN (${ph})`);
 
-  const enriched = leads.map(l => ({
+  const enriched = leads.map(({ verified, ...l }) => ({
     ...l,
-    verified: !!l.verified,
+    ...qualityFields(l),
     phone_valid: !!l.phone_valid,
     custom: parseCustom(l),
     company: l.company_id ? companiesBy.get(l.company_id)?.[0] || null : null,
@@ -222,12 +269,30 @@ router.post('/merge', requirePermission('leads.edit'), (req, res) => {
   res.json(result);
 });
 
+// Check which numbers are on WhatsApp (a lookup, no message is sent). Needs the workspace's WhatsApp to be connected.
+// Up to 200 contacts per call; results are stored in wa_status and feed the score and "ready to contact".
+router.post('/check-whatsapp', requirePermission('leads.edit'), wrap(async (req, res) => {
+  const db = getDB();
+  const projectId = req.project.id;
+  if (!getStatus(projectId).ready) return res.status(409).json({ error: 'WhatsApp is not connected. Connect it under Settings → WhatsApp first.' });
+  let ids = Array.isArray(req.body?.ids) ? ownedIds('leads', projectId, req.body.ids) : null;
+  if (!ids) ids = db.prepare("SELECT id FROM leads WHERE project_id = ? AND status = 'active' AND phone_valid = 1 AND wa_status IS NULL ORDER BY created_at DESC LIMIT 200").all(projectId).map(r => r.id);
+  ids = ids.slice(0, 200);
+  const rows = ids.length ? db.prepare(`SELECT id, phone FROM leads WHERE project_id = ? AND id IN (${ids.map(() => '?').join(',')}) AND phone != ''`).all(projectId, ...ids) : [];
+  const results = await checkPhones(projectId, rows.map(r => r.phone));
+  const failed = results.filter(r => r.error).length;
+  const { yes, no } = applyWaResults(projectId, results);
+  logAudit('check_whatsapp', 'lead', null, `${rows.length} contacts`, { by: req.user?.id, yes, no, failed }, projectId);
+  res.json({ checked: rows.length, on_whatsapp: yes, not_on_whatsapp: no, failed });
+}));
+
 // Get single lead
 router.get('/:id', requirePermission('leads.view'), (req, res) => {
   const db = getDB();
-  const lead = db.prepare('SELECT * FROM leads WHERE id = ? AND project_id = ?').get(req.params.id, req.project.id);
+  const lead = scoredLead(db, req.project.id, req.params.id);
   if (!lead) return res.status(404).json({ error: 'Not found' });
-  lead.verified = !!lead.verified;
+  delete lead.verified;
+  Object.assign(lead, qualityFields(lead));
   lead.phone_valid = !!lead.phone_valid;
   lead.do_not_contact = !!lead.do_not_contact;
   lead.custom = parseCustom(lead);
@@ -251,6 +316,9 @@ router.get('/:id', requirePermission('leads.view'), (req, res) => {
     SELECT t.id, t.name, t.color FROM tags t
     INNER JOIN lead_tags lt ON lt.tag_id = t.id WHERE lt.lead_id = ?
   `).all(lead.id);
+  lead.assets_sent = assetsSent(req.project.id, lead.id);
+  lead.stage_suggestion_name = lead.stage_suggestion ? db.prepare('SELECT name FROM stages WHERE id = ? AND project_id = ?').get(lead.stage_suggestion, req.project.id)?.name || null : null;
+  lead.followup_rules = getFollowupSettings(req.project.id).rules;
   res.json(lead);
 });
 
@@ -290,7 +358,7 @@ router.post('/', requirePermission('leads.edit'), (req, res) => {
   logAudit('create', 'lead', leadId, name || '(unnamed)', { phone, phoneValid, stage_id }, projectId);
 
   const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(leadId);
-  lead.verified = !!lead.verified;
+  delete lead.verified;
   lead.phone_valid = !!lead.phone_valid;
   lead.custom = parseCustom(lead);
   lead.campaigns = [];
@@ -325,6 +393,9 @@ router.put('/:id', requirePermission('leads.edit'), (req, res) => {
   );
 
   applySets(db, req.params.id, { ...cf.sets, updated_at: now });
+  if (cf.sets.meeting_at !== undefined && cf.sets.meeting_at !== existing.meeting_at) {
+    syncMeetingTask(req.project.id, 'contact', req.params.id, { meetingAt: cf.sets.meeting_at, title: name ?? existing.name, link: cf.sets.meeting_link ?? existing.meeting_link });
+  }
 
   if (stageChanged) {
     db.prepare('INSERT INTO stage_history (lead_id, stage_id, at) VALUES (?, ?, ?)').run(req.params.id, stage_id, now);
@@ -339,7 +410,7 @@ router.put('/:id', requirePermission('leads.edit'), (req, res) => {
   logAudit('edit', 'lead', req.params.id, existing.name, { changes: req.body }, req.project.id);
 
   const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(req.params.id);
-  lead.verified = !!lead.verified;
+  delete lead.verified;
   lead.phone_valid = !!lead.phone_valid;
   lead.custom = parseCustom(lead);
   lead.campaigns = db.prepare('SELECT c.id, c.name FROM campaigns c INNER JOIN campaign_leads cl ON cl.campaign_id = c.id WHERE cl.lead_id = ?').all(lead.id);
@@ -354,18 +425,19 @@ router.delete('/:id', requirePermission('leads.delete'), (req, res) => {
   const existing = db.prepare('SELECT id, name FROM leads WHERE id = ? AND project_id = ?').get(req.params.id, req.project.id);
   db.prepare('UPDATE deals SET contact_id = NULL WHERE contact_id = ? AND project_id = ?').run(req.params.id, req.project.id);
   db.prepare('DELETE FROM leads WHERE id = ? AND project_id = ?').run(req.params.id, req.project.id);
+  if (existing) removeRecordLinks(req.project.id, 'contact', [existing.id]);
   logAudit('delete', 'lead', req.params.id, existing?.name || 'unknown', {}, req.project.id);
   res.json({ ok: true });
 });
 
 // Bulk actions
-router.post('/bulk', requirePermission('leads.edit', 'leads.verify', 'leads.delete'), (req, res) => {
+router.post('/bulk', requirePermission('leads.edit', 'leads.delete'), (req, res) => {
   const db = getDB();
   const projectId = req.project.id;
   const { ids, action, stageId, tagId, value } = req.body;
   if (!ids || !ids.length) return res.status(400).json({ error: 'No IDs' });
   const now = Date.now();
-  const needed = action === 'verify' ? 'leads.verify' : action === 'delete' ? 'leads.delete' : 'leads.edit';
+  const needed = action === 'delete' ? 'leads.delete' : 'leads.edit';
   if (!hasPermission(req.user, needed)) return res.status(403).json({ error: 'Permission denied' });
   if (action === 'stage' && !isOwned('stages', projectId, stageId)) return res.status(400).json({ error: 'Invalid stage' });
   if ((action === 'tag' || action === 'untag') && !isOwned('tags', projectId, tagId)) return res.status(400).json({ error: 'Invalid tag' });
@@ -380,9 +452,7 @@ router.post('/bulk', requirePermission('leads.edit', 'leads.verify', 'leads.dele
   if (!ownedIds.length) return res.status(404).json({ error: 'No matching leads' });
   const ownedPh = ownedIds.map(() => '?').join(',');
 
-  if (action === 'verify') {
-    db.prepare(`UPDATE leads SET verified = 1 WHERE id IN (${ownedPh})`).run(...ownedIds);
-  } else if (action === 'dead') {
+  if (action === 'dead') {
     db.prepare(`UPDATE leads SET status = 'dead', dead_at = ? WHERE id IN (${ownedPh})`).run(now, ...ownedIds);
   } else if (action === 'stage' && stageId) {
     db.prepare(`UPDATE leads SET stage_id = ? WHERE id IN (${ownedPh})`).run(stageId, ...ownedIds);
@@ -397,6 +467,7 @@ router.post('/bulk', requirePermission('leads.edit', 'leads.verify', 'leads.dele
   } else if (action === 'delete') {
     db.prepare(`UPDATE deals SET contact_id = NULL WHERE contact_id IN (${ownedPh})`).run(...ownedIds);
     db.prepare(`DELETE FROM leads WHERE id IN (${ownedPh})`).run(...ownedIds);
+    removeRecordLinks(projectId, 'contact', ownedIds);
   } else if (action === 'lifecycle') {
     db.prepare(`UPDATE leads SET lifecycle = ?, updated_at = ? WHERE id IN (${ownedPh})`).run(value, now, ...ownedIds);
   } else if (action === 'company') {
@@ -458,8 +529,8 @@ router.post('/import/confirm', requirePermission('leads.import'), wrap(async (re
     console.error('[import] pre-import backup failed:', err.message);
   }
 
-  const insertActive = db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, email, facebook, instagram, tiktok, link, location, notes, status, verified, stage_id, created_at, project_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'active', 0, ?, ?, ?, 'csv')`);
-  const insertDead = db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, email, facebook, instagram, tiktok, link, location, notes, status, verified, stage_id, created_at, dead_at, project_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'dead', 0, ?, ?, ?, ?, 'csv')`);
+  const insertActive = db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, email, facebook, instagram, tiktok, link, location, notes, status, verified, stage_id, created_at, project_id, source, rating, review_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'active', 0, ?, ?, ?, 'csv', ?, ?)`);
+  const insertDead = db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, email, facebook, instagram, tiktok, link, location, notes, status, verified, stage_id, created_at, dead_at, project_id, source, rating, review_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'dead', 0, ?, ?, ?, ?, 'csv', ?, ?)`);
   const insertHistory = db.prepare('INSERT INTO stage_history (lead_id, stage_id, at) VALUES (?, ?, ?)');
   const updateByPhone = db.prepare(`UPDATE leads SET name=?, phone_valid=?, email=?, facebook=?, instagram=?, tiktok=?, link=?, location=? WHERE id=?`);
   const findDupe = db.prepare("SELECT id FROM leads WHERE project_id = ? AND LOWER(name) = ? AND phone != '' AND phone = ?");
@@ -492,9 +563,9 @@ router.post('/import/confirm', requirePermission('leads.import'), wrap(async (re
       const id = 'lead_' + Math.random().toString(36).slice(2, 10);
       const isDead = !row.phoneValid || !row.phone;
       if (isDead) {
-        insertDead.run(id, row.name, row.phone, row.phoneValid ? 1 : 0, row.email || '', row.facebook || '', row.instagram || '', row.tiktok || '', row.link || '', row.location || '', firstStage?.id || 's1', now, now, projectId);
+        insertDead.run(id, row.name, row.phone, row.phoneValid ? 1 : 0, row.email || '', row.facebook || '', row.instagram || '', row.tiktok || '', row.link || '', row.location || '', firstStage?.id || 's1', now, now, projectId, toRating(row.rating), toCount(row.review_count));
       } else {
-        insertActive.run(id, row.name, row.phone, row.phoneValid ? 1 : 0, row.email || '', row.facebook || '', row.instagram || '', row.tiktok || '', row.link || '', row.location || '', firstStage?.id || 's1', now, projectId);
+        insertActive.run(id, row.name, row.phone, row.phoneValid ? 1 : 0, row.email || '', row.facebook || '', row.instagram || '', row.tiktok || '', row.link || '', row.location || '', firstStage?.id || 's1', now, projectId, toRating(row.rating), toCount(row.review_count));
       }
       insertHistory.run(id, firstStage?.id || 's1', now);
       if (row.maybeClosed) maybeClosedIds.push(id);
@@ -524,21 +595,7 @@ router.post('/import/confirm', requirePermission('leads.import'), wrap(async (re
       if (toCheck.length > 0) {
         if (waCheckPhones && waGetStatus && waGetStatus(projectId).ready) {
           waResults = await waCheckPhones(projectId, toCheck);
-          let notWATag = db.prepare('SELECT id FROM tags WHERE name = ? AND project_id = ?').get('Not WhatsApp', projectId);
-          if (!notWATag) {
-            const tagId = 'tag_' + Math.random().toString(36).slice(2, 10);
-            db.prepare('INSERT INTO tags (id, name, color, created_at, project_id) VALUES (?, ?, ?, ?, ?)').run(tagId, 'Not WhatsApp', '#a13a3a', Date.now(), projectId);
-            notWATag = { id: tagId };
-          }
-          const activeLeads = db.prepare("SELECT id, phone FROM leads WHERE status = 'active' AND project_id = ?").all(projectId);
-          for (const r of waResults) {
-            if (!r.exists) {
-              const match = activeLeads.find(l => l.phone.replace(/\D/g, '') === r.phone);
-              if (match) {
-                db.prepare('INSERT OR IGNORE INTO lead_tags (lead_id, tag_id) VALUES (?, ?)').run(match.id, notWATag.id);
-              }
-            }
-          }
+          applyWaResults(projectId, waResults);
         }
       }
     } catch {}
@@ -608,6 +665,8 @@ function parseCSV(text) {
       location: mapsLink || '',
       phoneValid: isValidPhone(phone),
       maybeClosed,
+      rating: row.review_rating || row.rating || '',
+      review_count: row.review_count || row.reviews || '',
     });
   }
   return data;

@@ -82,7 +82,47 @@ async function currentWaVersion() {
 
 const MAX_UNLINKED_FAILURES = 3;
 
-// Low-level events for lib/waGuard.js: open, close {intentional, loggedOut, restricted, reason}, logout,
+// ── Connection diagnostics ──────────────────────────────────────
+// Baileys turns a server <stream:error> into "Stream Errored (<first child tag>)". "(ack)" means WhatsApp rejected an
+// <ack> we sent, so on a stream error we print the error node, the last stanzas received and the last acks sent.
+// Phone/LID digits are masked; no message content or keys are kept.
+const RING = 12;
+const maskJid = (v) => typeof v === 'string' ? v.replace(/\d{4,}/g, d => '…' + d.slice(-3)) : v;
+function nodeSummary(node) {
+  if (!node || typeof node !== 'object') return String(node);
+  const attrs = Object.fromEntries(Object.entries(node.attrs || {}).map(([k, v]) => [k, maskJid(v)]));
+  const kids = Array.isArray(node.content) ? node.content.map(c => c?.tag).filter(Boolean) : [];
+  return `<${node.tag} ${JSON.stringify(attrs)}${kids.length ? ` children=${kids.join(',')}` : ''}>`;
+}
+function baileysLogger(diag) {
+  const stream = {
+    write(line) {
+      let o;
+      try { o = JSON.parse(line); } catch { return; }
+      if (o.msg === 'sent ack') {
+        diag.acks.push(`${new Date(o.time).toISOString()} ack for ${nodeSummary(o.recv)} → ${JSON.stringify(Object.fromEntries(Object.entries(o.sent || {}).map(([k, v]) => [k, maskJid(v)])))}`);
+        if (diag.acks.length > RING) diag.acks.shift();
+      }
+    },
+  };
+  return pino({ level: 'debug' }, stream);
+}
+function dumpDiagnostics(projectId, diag, error) {
+  console.log(`[wa:${projectId}] stream error node: ${nodeSummary(error?.data)}`);
+  for (const r of diag.recv) console.log(`[wa:${projectId}]   recv ${r}`);
+  for (const a of diag.acks.slice(-6)) console.log(`[wa:${projectId}]   sent ${a}`);
+}
+
+// Close codes (Baileys DisconnectReason): 401 logged out, 403 forbidden, 405 connection failure, 408 timed out / lost,
+// 428 connection closed, 440 replaced by another session, 500 bad session / stream error, 503 unavailable, 515 restart
+// required. Everything except 401 and 440 is transient: reconnect with backoff, keep the session files.
+function reconnectDelay(statusCode, failures) {
+  if (statusCode === DisconnectReason.restartRequired) return 1000; // normal after pairing / server-requested restart
+  if (failures <= 1) return 2000;
+  return Math.min(5000 * 2 ** (failures - 2), 5 * 60 * 1000); // 2 s, 5 s, 10 s, 20 s … up to 5 min
+}
+
+// Low-level events for lib/waGuard.js: open, close {intentional, linked, loggedOut, conflict, restricted, statusCode, reason}, logout,
 // ack {id, status} for our own messages, incoming {phone, text} (1:1 chats only), message {msg, phone, lid, upsert,
 // senderPhone} for every 1:1 message both ways, including ones sent from the phone.
 export function onWaEvent(fn) {
@@ -165,9 +205,12 @@ export function hasSession(projectId) {
 export async function initClient(projectId) {
   const s = getClientState(projectId);
   s.intentionalDisconnect = false;
+  // One socket per number: a pending automatic reconnect must not open a second one later
+  if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
   if (s.sock) {
-    try { s.sock.end(null); } catch {}
-    s.sock = null;
+    const old = s.sock;
+    s.sock = null; // detach first so its close event is ignored (no reconnect, no health event)
+    try { old.end(null); } catch {}
   }
   s.sockReady = false;
   s.qrData = null;
@@ -175,10 +218,15 @@ export async function initClient(projectId) {
   s.status = 'connecting';
   notifyStatus(projectId);
 
+  // A Connect press or a timer can land while this awaited: only the newest call may open a socket
+  const attempt = s.attempt = (s.attempt || 0) + 1;
   const { state, saveCreds } = await useMultiFileAuthState(s.authDir);
   const version = await currentWaVersion();
+  if (attempt !== s.attempt) return;
+  if (s.intentionalDisconnect) { s.status = 'disconnected'; notifyStatus(projectId); return; }
 
-  s.sock = makeWASocket({
+  const diag = { recv: [], acks: [] };
+  const sock = makeWASocket({
     ...(version ? { version } : {}),
     auth: {
       creds: state.creds,
@@ -193,10 +241,29 @@ export async function initClient(projectId) {
     defaultQueryTimeoutMs: undefined,
     retryRequestDelayMs: 250,
     maxRetries: 4,
-    logger: pino({ level: 'silent' }),
+    logger: baileysLogger(diag),
+  });
+  s.sock = sock;
+
+  // WhatsApp now delivers some contacts' statuses as a top-level <status> stanza. Baileys 7.0.0-rc13/rc14 has no handler
+  // for it, so it is never acked and ~50 min later the server ends the session with "Stream Errored (ack)"
+  // (<ack class="status" type="media">), then resends it after the reconnect: a drop every 50 min. A plain ack is what
+  // WhatsApp Web sends (Baileys issue #2858, PR #2883). Remove once the installed Baileys handles CB:status itself.
+  sock.ws.on('CB:status', (node) => {
+    Promise.resolve()
+      .then(() => sock.sendMessageAck(node))
+      .then(() => console.log(`[wa:${projectId}] acked <status> stanza (${node.attrs?.type || 'no type'})`))
+      .catch(err => console.error(`[wa:${projectId}] could not ack <status> stanza:`, err.message));
   });
 
-  s.sock.ev.on('connection.update', async (update) => {
+  sock.ws.on('frame', (node) => {
+    diag.recv.push(`${new Date().toISOString()} ${nodeSummary(node)}`);
+    if (diag.recv.length > RING) diag.recv.shift();
+  });
+
+  sock.ev.on('connection.update', async (update) => {
+    // Events from a socket that was already replaced must not touch the current one's state or schedule reconnects
+    if (s.sock !== sock) return;
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
@@ -215,6 +282,7 @@ export async function initClient(projectId) {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const errorMsg = lastDisconnect?.error?.message || '';
       console.log(`[wa:${projectId}] Connection closed. Status: ${statusCode}. Error: ${errorMsg}`);
+      if (errorMsg.startsWith('Stream Errored')) dumpDiagnostics(projectId, diag, lastDisconnect?.error);
 
       s.sockReady = false;
       // Not linked yet (no QR scanned): failures here say nothing about the number's health
@@ -231,16 +299,23 @@ export async function initClient(projectId) {
 
       s.status = 'disconnected';
       s.restrictionReason = null;
-      if (statusCode === DisconnectReason.loggedOut && !s.intentionalDisconnect) {
+      const loggedOut = statusCode === DisconnectReason.loggedOut;
+      const conflict = statusCode === DisconnectReason.connectionReplaced;
+      if (loggedOut && !s.intentionalDisconnect) {
         s.lastError = 'WhatsApp logged this device out (removed from the phone, or WhatsApp restricted it). Check the phone, then press Connect and scan the QR again.';
         s.phone = null;
       }
+      if (conflict && !s.intentionalDisconnect) {
+        // Two clients on one session kick each other off forever: stop instead of fighting for it
+        s.lastError = 'Another program opened this WhatsApp session (conflict). Make sure Pingo runs only once for this number, then press Connect.';
+      }
       notifyStatus(projectId);
-      emit(projectId, { type: 'close', intentional: s.intentionalDisconnect, linked, loggedOut: statusCode === DisconnectReason.loggedOut, reason: errorMsg || `status ${statusCode}` });
+      emit(projectId, { type: 'close', intentional: s.intentionalDisconnect, linked, loggedOut, conflict, statusCode, reason: errorMsg || `status ${statusCode}` });
 
-      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-      if (shouldReconnect && !s.intentionalDisconnect) {
-        s.failures++;
+      if (statusCode === DisconnectReason.connectionFailure) waVersion = null; // 405: maybe an outdated WA Web version
+
+      if (!loggedOut && !conflict && !s.intentionalDisconnect) {
+        if (statusCode !== DisconnectReason.restartRequired) s.failures++;
         if (!linked && s.failures >= MAX_UNLINKED_FAILURES) {
           // Never got as far as a QR code: stop instead of retrying forever; the user can press Connect again.
           s.lastError = `Could not reach WhatsApp (${errorMsg || `status ${statusCode}`}). Press Connect to try again.`;
@@ -250,11 +325,10 @@ export async function initClient(projectId) {
           console.log(`[wa:${projectId}] Gave up after ${MAX_UNLINKED_FAILURES} failed attempts without a session`);
           return;
         }
-        // Back off: 5 s, 10 s, 20 s … up to 5 min
-        const delay = Math.min(5000 * 2 ** (s.failures - 1), 5 * 60 * 1000);
+        const delay = reconnectDelay(statusCode, s.failures);
         if (s.reconnectTimer) clearTimeout(s.reconnectTimer);
-        s.reconnectTimer = setTimeout(() => initClient(projectId), delay);
-      } else if (statusCode === DisconnectReason.loggedOut) {
+        s.reconnectTimer = setTimeout(() => { s.reconnectTimer = null; initClient(projectId).catch(err => console.error(`[wa:${projectId}] reconnect failed:`, err.message)); }, delay);
+      } else if (loggedOut) {
         console.log(`[wa:${projectId}] Logged out — clearing auth state`);
         try { fs.rmSync(s.authDir, { recursive: true, force: true }); } catch {}
         ensureDir(s.authDir);
@@ -277,9 +351,9 @@ export async function initClient(projectId) {
     }
   });
 
-  s.sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('creds.update', saveCreds);
 
-  s.sock.ev.on('messaging-history.set', async ({ messages }) => {
+  sock.ev.on('messaging-history.set', async ({ messages }) => {
     // What WhatsApp hands over when a number is first linked: recent messages, recorded but not counted as unread
     for (const msg of messages || []) {
       const address = await chatAddress(s, msg.key);
@@ -287,7 +361,7 @@ export async function initClient(projectId) {
     }
   });
 
-  s.sock.ev.on('messages.upsert', async ({ messages, type }) => {
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
     for (const msg of messages) {
       const address = await chatAddress(s, msg.key);
       if (address) emit(projectId, { type: 'message', msg, upsert: type, senderPhone: s.phone, ...address });
@@ -301,6 +375,7 @@ export async function initClient(projectId) {
         s.status = 'restricted';
         s.restrictionReason = body;
         notifyStatus(projectId);
+        emit(projectId, { type: 'restriction_notice', text: body });
       }
 
       for (const fn of messageListeners) fn({ projectId, from, body, msg });
@@ -309,7 +384,7 @@ export async function initClient(projectId) {
     }
   });
 
-  s.sock.ev.on('messages.update', (messages) => {
+  sock.ev.on('messages.update', (messages) => {
     for (const msg of messages) {
       if (msg.update.status) {
         const ack = msg.update.status;
@@ -388,31 +463,6 @@ export async function sendChatText(projectId, address, text) {
   const sent = await s.sock.sendMessage(address, { text });
   s.sock.sendPresenceUpdate('paused', address).catch(() => {});
   return sent;
-}
-
-// Send a file (PDF, image, etc.) as a WhatsApp document or image message.
-export async function sendFileMessage(projectId, phone, buffer, mimeType, fileName, caption = '') {
-  const s = getClientState(projectId);
-  if (!s.sock || !s.sockReady) throw new Error('WhatsApp not connected');
-  if (s.status === 'restricted') throw new Error('Account restricted: ' + (s.restrictionReason || 'Linked device restricted by WhatsApp'));
-  const cleaned = phone.replace(/\D/g, '');
-  const jid = cleaned + '@s.whatsapp.net';
-
-  await sleep(2000 + Math.random() * 2000);
-  try { await s.sock.sendPresenceUpdate('available'); } catch {}
-  await sleep(500 + Math.random() * 1000);
-
-  const isImage = mimeType.startsWith('image/');
-  const content = isImage
-    ? { image: buffer, mimetype: mimeType, caption: caption || undefined }
-    : { document: buffer, mimetype: mimeType, fileName, caption: caption || undefined };
-
-  const sentMsg = await s.sock.sendMessage(jid, content);
-
-  try { await s.sock.sendPresenceUpdate('unavailable'); } catch {}
-  await sleep(1000 + Math.random() * 1500);
-
-  return sentMsg;
 }
 
 export async function downloadMedia(projectId, msg) {

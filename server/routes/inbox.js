@@ -13,7 +13,7 @@ import { digits } from '../lib/waGuard.js';
 
 const router = Router();
 
-const CHAT_COLUMNS = `c.id, c.phone, c.lid, c.name, c.lead_id, c.assigned_to, c.status, c.unread, c.last_message_at, c.last_text, c.last_direction, c.created_at,
+const CHAT_COLUMNS = `c.id, c.phone, c.lid, c.name, c.lead_id, c.assigned_to, c.status, c.unread, c.last_message_at, c.last_text, c.last_direction, c.created_at, c.ai_label, c.ai_summary, c.ai_at,
   l.name AS lead_name, l.do_not_contact AS lead_do_not_contact, a.display_name AS assigned_display, a.username AS assigned_username`;
 const CHAT_FROM = `FROM wa_inbox_chats c
   LEFT JOIN leads l ON l.id = c.lead_id AND l.project_id = c.project_id
@@ -24,6 +24,7 @@ const shape = (c) => ({
   lead_id: c.lead_name != null ? c.lead_id : null, do_not_contact: !!c.lead_do_not_contact,
   assigned_to: c.assigned_to, assigned_name: c.assigned_display || c.assigned_username || null,
   status: c.status, unread: c.unread, last_message_at: c.last_message_at, last_text: c.last_text, last_direction: c.last_direction,
+  ai_label: c.ai_label || null, ai_summary: c.ai_summary || null, ai_at: c.ai_at || null,
 });
 
 function getChat(req, res) {
@@ -45,6 +46,7 @@ router.get('/chats', requirePermission('whatsapp.view'), (req, res) => {
   else if (filter === 'unread') where += ' AND c.unread > 0';
   else if (filter === 'mine') { where += " AND c.assigned_to = ? AND c.status = 'open'"; args.push(req.user.id); }
   else if (filter === 'unassigned') where += " AND c.assigned_to IS NULL AND c.status = 'open'";
+  else if (filter === 'hot') where += " AND c.status = 'open' AND c.ai_label IN ('interested', 'question')"; // the AI says: reply first
   const q = String(req.query.q || '').trim();
   if (q) {
     const like = `%${q.replace(/[%_\\]/g, '\\$&')}%`;

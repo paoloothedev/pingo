@@ -1,5 +1,5 @@
 {
-  "name": "leaddesk",
+  "name": "pingo",
   "version": "1.0.0",
   "description": "Open-source outreach CRM — import leads from Google Maps, run WhatsApp & email campaigns, manage clients.",
   "author": "PaoloTheDev (https://paoloothedev.com)",
@@ -7,7 +7,7 @@
   "homepage": "https://paoloothedev.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/paoloothedev/leaddesk"
+    "url": "https://github.com/paoloothedev/pingo"
   },
   "private": false,
   "scripts": {

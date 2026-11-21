@@ -43,23 +43,15 @@ test('unpaged response is unchanged and matches paged enrichment', async () => {
   const paged = (await P.get('/leads?page=1&limit=100&sortBy=name&sortOrder=asc')).body.items;
   assert.deepEqual(paged, all);
   assert.equal(all[0].stageHistory.length, 1);
-  assert.equal(typeof all[0].verified, 'boolean');
+  assert.equal(typeof all[0].score, 'number');
+  assert.equal(typeof all[0].ready, 'boolean');
+  assert.ok(!('verified' in all[0]), 'the old manual flag is no longer exposed');
 });
 
 test('stages carry lead counts', async () => {
   const s = (await P.get('/stages')).body;
   assert.equal(s[0].lead_count, 12);
   assert.equal(s[1].lead_count, 11);
-});
-
-test('clients list paginates and filters by stage', async () => {
-  for (const [name, stage] of [['C1', 'new'], ['C2', 'won'], ['C3', 'new']]) {
-    await P.post('/clients', { name, stage, tag_ids: [tag] });
-  }
-  const r = (await P.get('/clients?page=1&limit=2&stage=new')).body;
-  assert.equal(r.total, 2);
-  assert.ok(r.items.every(c => c.stage === 'new' && c.tags.length === 1));
-  assert.ok(Array.isArray((await P.get('/clients')).body));
 });
 
 test('stats count customers from contacts and include deal metrics', async () => {

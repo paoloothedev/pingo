@@ -1,7 +1,7 @@
 // 006 — contacts: the `leads` table becomes the contact record (lifecycle, owner, company, source, custom
 // fields) and every row of the old `clients` table is merged into it. `clients` is kept (read-only after
 // Phase 1 UI ships) and `client_contact_map` records which contact each client became, so T-022 can turn
-// client stages into deals. See .agents/handoffs/PHASE-1-DESIGN.md.
+// client stages into deals.
 import crypto from 'crypto';
 
 export const id = '006-contacts';

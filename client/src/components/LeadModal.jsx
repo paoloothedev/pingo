@@ -24,7 +24,6 @@ export default function LeadModal({ leadId, stages, tags, close, showToast, refr
   const [location, setLocation] = useState('')
   const [stage, setStage] = useState('')
   const [status, setStatus] = useState('active')
-  const [verified, setVerified] = useState('no')
   const [notes, setNotes] = useState('')
   const [message, setMessage] = useState('')
   const [doNotContact, setDoNotContact] = useState(false)
@@ -45,7 +44,7 @@ export default function LeadModal({ leadId, stages, tags, close, showToast, refr
   useEffect(() => {
     if (leadId === null) {
       setName(''); setPhone(''); setEmail(''); setFacebook(''); setInstagram(''); setTiktok(''); setLink(''); setLocation('')
-      setStage(stages[0]?.id || ''); setStatus('active'); setVerified('no'); setNotes(''); setMessage(''); setDoNotContact(false); setPhoneValid(false); setSelectedTagIds(new Set())
+      setStage(stages[0]?.id || ''); setStatus('active'); setNotes(''); setMessage(''); setDoNotContact(false); setPhoneValid(false); setSelectedTagIds(new Set())
       setLifecycle('lead'); setOwnerId(''); setCompany(null); setCustom({})
       setLead(null)
     } else {
@@ -56,7 +55,7 @@ export default function LeadModal({ leadId, stages, tags, close, showToast, refr
           setLead(l); setName(l.name || ''); setPhone(l.phone || ''); setEmail(l.email || '')
           setFacebook(l.facebook || ''); setInstagram(l.instagram || ''); setTiktok(l.tiktok || '')
           setLink(l.link || ''); setLocation(l.location || ''); setStage(l.stage_id || '')
-          setStatus(l.status || 'active'); setVerified(l.verified ? 'yes' : 'no')
+          setStatus(l.status || 'active')
           setNotes(l.notes || ''); setMessage(l.message || ''); setDoNotContact(!!l.do_not_contact); setPhoneValid(!!l.phone_valid)
           setSelectedTagIds(new Set((l.tags || []).map(t => t.id)))
           setLifecycle(l.lifecycle || 'lead'); setOwnerId(l.owner_id || ''); setCompany(l.company || null); setCustom(l.custom || {})
@@ -87,7 +86,7 @@ export default function LeadModal({ leadId, stages, tags, close, showToast, refr
     if (!name.trim()) { showToast('Name is required.', true); return }
     const data = {
       name: name.trim(), phone, email, facebook, instagram, tiktok, link, location, notes, message, do_not_contact: doNotContact,
-      stage_id: stage, status, verified: verified === 'yes', phone_valid: phoneValid,
+      stage_id: stage, status, phone_valid: phoneValid,
       tag_ids: Array.from(selectedTagIds),
       lifecycle, company_id: company?.id || null, custom,
     }
@@ -227,14 +226,6 @@ export default function LeadModal({ leadId, stages, tags, close, showToast, refr
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">Verified</label>
-              <select value={verified} onChange={e => setVerified(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-700 dark:text-zinc-300 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors">
-                <option value="no">No</option>
-                <option value="yes">Yes</option>
-              </select>
-            </div>
-            <div>
               <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">Phone status</label>
               <div className="h-9 flex items-center">
                 {phone ? (
@@ -270,7 +261,7 @@ export default function LeadModal({ leadId, stages, tags, close, showToast, refr
 
           <div className="mt-4">
             <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">Message (draft to copy and send)</label>
-            <textarea value={message} onChange={e => setMessage(e.target.value)} rows={4} dir="auto" placeholder="Written by you or by Claude"
+            <textarea value={message} onChange={e => setMessage(e.target.value)} rows={4} dir="auto" placeholder="Written by you or by an AI assistant"
               className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors" />
           </div>
 

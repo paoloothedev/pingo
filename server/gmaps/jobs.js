@@ -74,7 +74,7 @@ function createJob(name, queries, options = {}, projectId = null) {
 
 async function runJob(id) {
   const job = jobs.get(id);
-  if (!job || job.status === 'completed' || job.status === 'failed') return;
+  if (!job || ['completed', 'failed', 'no_results'].includes(job.status)) return;
 
   job.status = 'running';
   job.startedAt = Date.now();
@@ -133,8 +133,10 @@ async function runJob(id) {
   job.queryErrors = queryErrors;
   // "completed" with nothing to show would hide a broken scrape
   const allFailed = queryErrors.length > 0 && allResults.length === 0;
-  job.status = allFailed ? 'failed' : 'completed';
-  job.error = allFailed ? queryErrors[0].error : null;
+  job.status = allFailed ? 'failed' : allResults.length === 0 ? 'no_results' : 'completed';
+  job.error = allFailed ? queryErrors[0].error
+    : allResults.length === 0 ? 'Google Maps returned no businesses. Try a broader keyword or area. If searches that used to work now return nothing, Google may be limiting automated searches from this server: wait a few hours.'
+    : null;
   job.currentQuery = null;
   job.progress = null;
   job.completedAt = Date.now();

@@ -2,19 +2,26 @@
 // Numbers follow community experience (Green API, Periskope, baileys-antiban); WhatsApp publishes no limits for
 // unofficial clients. lib/waGuard.js applies them to real data; routes/jobs.js asks waGuard before every send.
 
+// Defaults were tightened after a real number was restricted at 20 new chats/day with near-identical texts and 56 %
+// delivery: cold outreach to strangers is what WhatsApp punishes, so first messages get the strictest limits.
+export const SAFE_NEW_CHATS_PER_DAY = 15; // above this the settings screen shows a warning
 export const DEFAULT_LIMITS = {
-  maxNewChatsPerDay: 40,        // first message to a contact; the warm-up schedule may allow fewer
+  maxNewChatsPerDay: 15,        // first message to a contact; the warm-up schedule may allow fewer
+  maxNewChatsPerHour: 3,
+  newChatGapMinSec: 240,        // 4–12 min (plus jitter) between two first messages
+  newChatGapMaxSec: 720,
   maxMessagesPerHour: 30,
   maxMessagesPerMinute: 4,
-  minDelaySec: 45,              // between contacts, gaussian jitter
+  minDelaySec: 45,              // between other contacts (follow-ups), gaussian jitter
   maxDelaySec: 180,
   firstMessageExtraDelayMinSec: 5,
   firstMessageExtraDelayMaxSec: 15,
   typingMsPerCharMin: 30,
   typingMsPerCharMax: 50,
-  windowStartHour: 9,           // recipient's local time
-  windowEndHour: 21,
+  windowStartHour: 10,          // recipient's local time
+  windowEndHour: 19,
   blockFridayMorning: true,     // Friday before 13:00 (KSA / EG)
+  fridayOffKsa: true,           // no sends at all on Friday to Saudi numbers
   maxPerContactPerDay: 1,       // touches (one broadcast delivery, even with several message parts)
   followUpDays: [3, 7, 14],     // days after the first unanswered touch when follow-ups are allowed
   maxUnansweredTouches: 3,      // after this many ignored touches the contact is never messaged again
@@ -28,6 +35,9 @@ export const DEFAULT_LIMITS = {
 // Absolute bounds — settings outside them are clamped, whatever the user enters.
 export const HARD_LIMITS = {
   maxNewChatsPerDay: [0, 50],
+  maxNewChatsPerHour: [1, 10],
+  newChatGapMinSec: [60, 3600],
+  newChatGapMaxSec: [60, 7200],
   maxMessagesPerHour: [1, 200],
   maxMessagesPerMinute: [1, 10],
   minDelaySec: [20, 600],
@@ -44,7 +54,17 @@ export const HARD_LIMITS = {
   maxSimilarity: [0.3, 1],
 };
 
-export const WARMUP_SCHEDULE = [0, 5, 8, 10, 12, 15, 18, 20, 25, 30, 35, 40];
+// Warm-up: nothing in the first 24 h, then 3 new chats a day, +2 every 3 days, never above maxNewChatsPerDay.
+export const WARMUP_START = 3;
+export const WARMUP_STEP = 2;
+export const WARMUP_STEP_DAYS = 3;
+// After a restriction ends: at most this many new chats a day for a week.
+export const REWARM_LIMIT = 5;
+export const RESTRICTION_MS = 24 * 60 * 60 * 1000;
+export const REWARM_MS = 7 * 24 * 60 * 60 * 1000;
+export const AUTO_PAUSE_MS = 48 * 60 * 60 * 1000;
+export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;   // WhatsApp's own "customer wrote recently" window
+export const RESTRICTED_REPLIES_PER_HOUR = 20;
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
@@ -59,17 +79,18 @@ export function normalizeLimits(input = {}) {
     if (v === undefined || v === null || v === '') continue;
     if (typeof def === 'boolean') out[k] = !!v;
     else if (typeof def === 'number') { const n = Number(v); if (Number.isFinite(n)) out[k] = n; }
-    else if (typeof def === 'string') out[k] = String(v).slice(0, 500);
+    else if (typeof def === 'string') out[k] = String(v).slice(0, 2000);
     else if (Array.isArray(def) && Array.isArray(v)) {
       const days = v.map(Number).filter(n => Number.isFinite(n) && n >= 1 && n <= 90).sort((a, b) => a - b).slice(0, 5);
       if (days.length) out[k] = days;
     }
   }
   for (const [k, range] of Object.entries(HARD_LIMITS)) out[k] = clamp(out[k], range);
-  for (const k of ['maxNewChatsPerDay', 'maxMessagesPerHour', 'maxMessagesPerMinute', 'windowStartHour', 'windowEndHour', 'maxPerContactPerDay', 'maxUnansweredTouches', 'maxSameTextCount']) {
+  for (const k of ['maxNewChatsPerDay', 'maxNewChatsPerHour', 'maxMessagesPerHour', 'maxMessagesPerMinute', 'windowStartHour', 'windowEndHour', 'maxPerContactPerDay', 'maxUnansweredTouches', 'maxSameTextCount']) {
     out[k] = Math.round(out[k]);
   }
   if (out.maxDelaySec < out.minDelaySec) out.maxDelaySec = out.minDelaySec;
+  if (out.newChatGapMaxSec < out.newChatGapMinSec) out.newChatGapMaxSec = out.newChatGapMinSec;
   if (out.firstMessageExtraDelayMaxSec < out.firstMessageExtraDelayMinSec) out.firstMessageExtraDelayMaxSec = out.firstMessageExtraDelayMinSec;
   if (out.typingMsPerCharMax < out.typingMsPerCharMin) out.typingMsPerCharMax = out.typingMsPerCharMin;
   if (out.windowEndHour <= out.windowStartHour) out.windowEndHour = Math.min(24, out.windowStartHour + 1);
@@ -83,18 +104,22 @@ export function daysSince(ts, now = Date.now()) {
 }
 
 // New chats allowed today, before the health multiplier. Day 0 = the 24 h after the QR scan → 0.
-// After the schedule ends, volume grows at most 20 % per week, never above the configured cap.
 export function warmupNewChatLimit(number, limits, now = Date.now()) {
   const cap = limits.maxNewChatsPerDay;
-  if (!limits.warmup) return cap;
-  if (!number?.warmup_started_at) return 0;
-  const day = daysSince(number.warmup_started_at, now);
-  if (day < 1) return 0;
-  const last = WARMUP_SCHEDULE.length - 1;
-  let limit = day <= last ? WARMUP_SCHEDULE[day] : WARMUP_SCHEDULE[last] * Math.pow(1.2, Math.floor((day - last) / 7));
-  if (number.last_active_at && now - number.last_active_at > 72 * HOUR) limit = Math.min(limit, 10); // re-warm after idleness
-  return Math.min(cap, Math.floor(limit));
+  let limit = cap;
+  if (limits.warmup) {
+    if (!number?.warmup_started_at) return 0;
+    const day = daysSince(number.warmup_started_at, now);
+    if (day < 1) return 0;
+    limit = WARMUP_START + WARMUP_STEP * Math.floor((day - 1) / WARMUP_STEP_DAYS);
+    if (number.last_active_at && now - number.last_active_at > 72 * HOUR) limit = Math.min(limit, 8); // re-warm after idleness
+  }
+  // A week of low volume after a restriction, whatever the settings say
+  if (number?.rewarm_until && number.rewarm_until > now) limit = Math.min(limit, REWARM_LIMIT);
+  return Math.max(0, Math.min(cap, Math.floor(limit)));
 }
+
+export const isRestricted = (number, now = Date.now()) => !!(number?.restricted_until && number.restricted_until > now);
 
 // ── Health score ────────────────────────────────────────────────
 
@@ -182,6 +207,7 @@ function localParts(ts, tz) {
 export function inSendingWindow(ts, tz, limits) {
   const { hour, weekday } = localParts(ts, tz);
   if (hour < limits.windowStartHour || hour >= limits.windowEndHour) return false;
+  if (limits.fridayOffKsa && weekday === 'Fri' && tz === 'Asia/Riyadh') return false;
   if (limits.blockFridayMorning && weekday === 'Fri' && hour < 13) return false;
   return true;
 }
@@ -201,9 +227,43 @@ const LINK_RE = /(https?:\/\/|www\.|wa\.me\/|\b[a-z0-9-]+\.(com|net|org|io|co|me
 const PRICE_RE = /([$€£]\s?\d|\d[\d.,]*\s?([$€£]|sar|egp|usd|aed|kwd|qar|eur|ريال|ر\.س|جنيه|ج\.م|درهم|دينار|دولار)|\b(sar|egp|usd|aed)\s?\d|(ريال|جنيه|درهم|دولار)\s?\d)/i;
 const QUESTION_END_RE = /[?؟]\s*[\p{Emoji_Presentation}\p{Extended_Pictographic}\s]*$/u;
 
+// The same closing line on every first message is a fingerprint of bulk sending, so the default opt-out line is
+// rotated among equivalent phrasings. A line the user wrote themselves is used as is.
+export const OPT_OUT_VARIANTS = [
+  'لو الموضوع مش مناسب لك، رد بكلمة "لا" ومش هراسلك تاني.',
+  'ولو مش مهتم، يكفي ترد بـ "لا" وما راح أزعجك مرة ثانية.',
+  'إذا ما يناسبك الموضوع، اكتب "لا" وما راح أتواصل معك مرة ثانية.',
+  'ولو حابب ما توصلك رسايل مني، رد بـ "لا" وبس.',
+  'لو مش وقته أو مش مهتم، رد بـ "لا" ومش هبعتلك تاني.',
+  'وفي حال ما يهمك الموضوع، رد بكلمة "لا" وأوقف المراسلة.',
+];
+// Neutral phrasings mixed into a single custom line, so even a user's own line isn't repeated word for word.
+export const OPT_OUT_NEUTRAL = [
+  'إذا لم يكن الموضوع مناسبًا لك، يكفي الرد بكلمة "لا" ولن أراسلك مرة أخرى.',
+  'وإن لم يهمك الأمر، رد بـ "لا" وسأتوقف عن المراسلة.',
+  'في حال لم يناسبك ذلك، أرسل "لا" ولن تصلك رسائل أخرى مني.',
+];
+const usesDefaultOptOut = (limits) => (limits.optOutLine || '').trim() === OPT_OUT_VARIANTS[0];
+
+// The lines to rotate: the built-in set for the default; for a custom setting, its lines (one per line), plus the
+// neutral phrasings when the user wrote only one.
+export function optOutLines(limits) {
+  if (usesDefaultOptOut(limits)) return OPT_OUT_VARIANTS;
+  const own = String(limits.optOutLine || '').split('\n').map(l => l.trim()).filter(Boolean);
+  if (!own.length) return [];
+  return own.length === 1 ? [own[0], ...OPT_OUT_NEUTRAL] : own;
+}
+
+export function optOutLineFor(limits, rand = Math.random) {
+  const lines = optOutLines(limits);
+  return lines.length ? lines[Math.floor(rand() * lines.length)] : '';
+}
+
 function stripOptOut(text, optOutLine) {
   const t = String(text || '').trim();
-  if (optOutLine && t.endsWith(optOutLine.trim())) return t.slice(0, -optOutLine.trim().length).trim();
+  for (const line of [...String(optOutLine || '').split('\n'), ...OPT_OUT_VARIANTS, ...OPT_OUT_NEUTRAL].map(l => l.trim()).filter(Boolean)) {
+    if (t.endsWith(line)) return t.slice(0, -line.length).trim();
+  }
   return t;
 }
 
@@ -218,11 +278,39 @@ export function checkFirstMessage(text, limits) {
   return problems;
 }
 
-// Appends the opt-out line to a first message unless it is already there.
-export function withOptOut(text, limits) {
-  const line = (limits.optOutLine || '').trim();
-  if (!limits.contentRules || !line || String(text).includes(line)) return text;
+// Appends an opt-out line to a first message unless one is already there.
+export function withOptOut(text, limits, rand = Math.random) {
+  const line = optOutLineFor(limits, rand);
+  if (!limits.contentRules || !line) return text;
+  if ([...optOutLines(limits), ...OPT_OUT_VARIANTS].some(l => String(text).includes(l.trim()))) return text;
   return `${String(text).trimEnd()}\n\n${line}`;
+}
+
+// Replies that mean "you are spamming me": stop all outreach for a while, before the person reports the number.
+const COMPLAINT_RE = /(spam|scam|report(ing)? (you|this)|block(ed|ing)? (you|this)|who gave you my number|how did you get my number|stop (spamming|messaging)|سبام|مزعج|إزعاج|ازعاج|بلوك|بلّك|هبلغ|ح?بلغ عن|ابلاغ|إبلاغ|بلاغ|مين ادا?ك رقمي|مين اعطاك رقمي|من وين جبت رقمي|جبت رقمي منين|جايب رقمي|نصاب|احتيال)/i;
+export function isComplaintReply(text) {
+  return COMPLAINT_RE.test(String(text || ''));
+}
+
+// Fingerprints of a bulk send that token similarity misses: most messages opening or closing the same way.
+// `texts` are rendered first messages (opt-out line not yet added). Returns problems like checkFirstMessage.
+export function checkVariety(texts) {
+  const problems = [];
+  const n = texts.length;
+  if (n < 4) return problems;
+  const words = (t) => stripOptOut(t, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  const share = (key) => {
+    const counts = new Map();
+    for (const t of texts) { const k = key(words(t)); if (k) counts.set(k, (counts.get(k) || 0) + 1); }
+    return Math.max(0, ...counts.values()) / n;
+  };
+  if (share(w => w.length >= 6 ? w.slice(0, 5).join(' ').toLowerCase() : null) > 0.5) {
+    problems.push({ code: 'same_opening', count: n, message: 'More than half of the messages start with the same words. Vary the opening (greeting and first sentence) per contact.' });
+  }
+  if (share(w => w.length >= 6 ? w.slice(-5).join(' ').toLowerCase() : null) > 0.5) {
+    problems.push({ code: 'same_closing', count: n, message: 'More than half of the messages end with the same words. Vary the closing question per contact.' });
+  }
+  return problems;
 }
 
 const OPT_OUT_WORDS = [
@@ -243,6 +331,21 @@ export function isOptOutReply(text) {
     if (OPT_OUT_SET.has(words.slice(0, n).join(' ')) && words.length <= n + 2) return true;
   }
   return false;
+}
+
+// A business's automatic greeting / away message (WhatsApp Business "greeting" and "away" messages, chat bots): not a
+// person answering. Matched on the usual wording in English and Arabic.
+const AUTO_REPLY_RE = new RegExp([
+  'thank(s| you) for (contacting|reaching out|your message|messaging|getting in touch)', 'we (will|\'ll) (get back|reply|respond|be in touch)',
+  'our (team|agents?|representatives?) will', 'out of (the )?office', 'outside (of )?(our )?(working|business|office) hours', 'auto(matic|mated)?[- ]?reply',
+  'please (leave|send) (us )?(your|a) (message|details|inquiry)', 'how can (we|i) help you( today)?\\?',
+  'شكرا (لك |لكم )?(على )?(تواصلك|تواصلكم|رسالتك|مراسلتنا|التواصل)', 'شكرا ل(تواصلك|تواصلكم|مراسلتنا)', 'نشكر (تواصلك|تواصلكم|مرورك|لك تواصلك)', 'تم (تحويل|استلام) (المحادثة|رسالتك|طلبك)',
+  'سيتم (الرد|التواصل)', 'سنقوم بالرد', 'سيتواصل معك', 'هيرد عليك', 'خارج (أوقات|اوقات) (العمل|الدوام)', 'أوقات العمل', 'اوقات الدوام', 'مرحبا بك في', 'مرحبًا بكم في',
+  '[أا]هل[اآ] (بك|بيك|بكم) في', 'أهلاً بك في', 'رد آلي', 'رد تلقائي', 'من فضلك اترك', 'يرجى ترك',
+].join('|'), 'i');
+export function isAutoReply(text) {
+  const t = String(text || '').replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/[\u064b-\u0652]/g, '');
+  return t.length >= 15 && AUTO_REPLY_RE.test(t);
 }
 
 // ── Variation ───────────────────────────────────────────────────

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { X, PaperPlaneTilt, Spinner, Plus, Trash, CalendarBlank, Warning, CheckCircle, ArrowLeft, ShieldCheck } from '@phosphor-icons/react'
 import { getTemplates, createJob, estimateJob } from '../api'
+import { ScoreBadge } from './Quality'
 
 const VARIABLES = ['{{message}}', '{{name}}', '{{phone}}', '{{email}}', '{{notes}}', '{{location}}']
 
@@ -33,6 +34,10 @@ export default function WhatsAppSend({ leads, campaignId, campaignName, close, s
   const [checking, setChecking] = useState(false)
   const [mode, setMode] = useState(defaultMode || 'now')
   const [when, setWhen] = useState(() => toLocalInput(Date.now() + 60 * 60 * 1000))
+  // Contacts the user kept on the "Contacts" step (all of them until they untick some)
+  const [picked, setPicked] = useState(() => new Set(leads.map(l => l.id)))
+  const chosen = leads.filter(l => picked.has(l.id))
+  const pickStep = leads.length > 1
 
   useEffect(() => {
     (async () => { try { const t = await getTemplates(); setTemplates(t) } catch {} })()
@@ -44,12 +49,17 @@ export default function WhatsAppSend({ leads, campaignId, campaignName, close, s
     campaignId: campaignId || null,
     name: name.trim() || campaignName || null,
     message: validMessages.length === 1 ? validMessages[0] : JSON.stringify(validMessages),
-    leads: leads.map(l => ({ id: l.id })),
+    leads: chosen.map(l => ({ id: l.id })),
     scheduledAt,
   })
 
+  const toContacts = () => {
+    if (!validMessages.length) { showToast('Write at least one message.', true); return }
+    setStep('contacts')
+  }
   const runCheck = async () => {
     if (!validMessages.length) { showToast('Write at least one message.', true); return }
+    if (!chosen.length) { showToast('Keep at least one contact.', true); return }
     if (mode === 'schedule' && !(scheduledAt > Date.now())) { showToast('Pick a time in the future.', true); return }
     setChecking(true)
     try {
@@ -105,7 +115,7 @@ export default function WhatsAppSend({ leads, campaignId, campaignName, close, s
       >
         <div className="flex items-center justify-between px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            {title || 'Send WhatsApp'} · {leads.length} {leads.length === 1 ? 'contact' : 'contacts'}
+            {title || 'Send WhatsApp'} · {chosen.length} {chosen.length === 1 ? 'contact' : 'contacts'}
           </h2>
           <button onClick={close} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 transition-colors">
             <X size={18} />
@@ -165,18 +175,27 @@ export default function WhatsAppSend({ leads, campaignId, campaignName, close, s
               ))}
             </div>
             <p className="text-[11px] text-zinc-400 dark:text-zinc-500 mb-4 px-1 leading-relaxed">
-              <span className="font-mono">{'{{message}}'}</span> = the message saved on each contact (e.g. written by Claude). Spintax like <span className="font-mono">{'{Hi|Hello}'}</span> adds variation.
+              <span className="font-mono">{'{{message}}'}</span> = the message saved on each contact (e.g. written by an AI assistant). Spintax like <span className="font-mono">{'{Hi|Hello}'}</span> adds variation.
             </p>
 
             <WhenPicker mode={mode} setMode={setMode} when={when} setWhen={setWhen} />
 
             <div className="flex gap-3 mt-5">
               <button onClick={close} className={btnSecondary}>Cancel</button>
-              <button onClick={runCheck} disabled={checking || !validMessages.length} className={btnPrimary}>
-                {checking ? <><Spinner size={14} className="animate-spin" /> Checking…</> : <><ShieldCheck size={14} weight="fill" /> Review</>}
-              </button>
+              {pickStep ? (
+                <button onClick={toContacts} disabled={!validMessages.length} className={btnPrimary}>
+                  Next: review contacts
+                </button>
+              ) : (
+                <button onClick={runCheck} disabled={checking || !validMessages.length} className={btnPrimary}>
+                  {checking ? <><Spinner size={14} className="animate-spin" /> Checking…</> : <><ShieldCheck size={14} weight="fill" /> Review</>}
+                </button>
+              )}
             </div>
           </div>
+        ) : step === 'contacts' ? (
+          <ContactsStep leads={leads} picked={picked} setPicked={setPicked} messages={validMessages}
+            back={() => setStep('compose')} next={runCheck} checking={checking} btnPrimary={btnPrimary} btnSecondary={btnSecondary} />
         ) : (
           <div className="px-6 py-5 overflow-y-auto flex-1 space-y-4">
             {review.problems.length > 0 ? (
@@ -220,7 +239,7 @@ export default function WhatsAppSend({ leads, campaignId, campaignName, close, s
             <WhenPicker mode={mode} setMode={setMode} when={when} setWhen={setWhen} />
 
             <div className="flex gap-3">
-              <button onClick={() => setStep('compose')} className={btnSecondary}><ArrowLeft size={13} /> Edit</button>
+              <button onClick={() => setStep(pickStep ? 'contacts' : 'compose')} className={btnSecondary}><ArrowLeft size={13} /> Back</button>
               <button onClick={handleCreateJob} disabled={sending || blocked} className={btnPrimary}>
                 {sending ? <><Spinner size={14} className="animate-spin" /> Saving…</>
                   : mode === 'schedule'
@@ -234,6 +253,54 @@ export default function WhatsAppSend({ leads, campaignId, campaignName, close, s
           </div>
         )}
       </motion.div>
+    </div>
+  )
+}
+
+// Untick anyone you don't want to message. Shows each contact's score and, when {{message}} is used, its own message.
+function ContactsStep({ leads, picked, setPicked, messages, back, next, checking, btnPrimary, btnSecondary }) {
+  const usesOwn = messages.some(m => m.includes('{{message}}'))
+  const toggle = (id) => setPicked(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
+  const hasReady = leads.some(l => l.ready !== undefined)
+  const link = 'text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline'
+  return (
+    <div className="flex flex-col min-h-0 flex-1">
+      <div className="px-6 pt-4 pb-2 shrink-0">
+        <p className="text-xs text-zinc-600 dark:text-zinc-300">Untick anyone you don't want to message. Nothing is sent until you confirm on the next step.</p>
+        <div className="flex flex-wrap items-center gap-3 mt-2">
+          <button onClick={() => setPicked(new Set(leads.map(l => l.id)))} className={link}>All</button>
+          <button onClick={() => setPicked(new Set())} className={link}>None</button>
+          {hasReady && <button onClick={() => setPicked(new Set(leads.filter(l => l.ready).map(l => l.id)))} className={link}>Only ready</button>}
+          {usesOwn && <button onClick={() => setPicked(prev => new Set([...prev].filter(id => leads.find(l => l.id === id)?.message)))} className={link}>Drop ones without a message</button>}
+          <span className="ml-auto text-[11px] text-zinc-400 tabular-nums">{picked.size} / {leads.length}</span>
+        </div>
+      </div>
+      <ul className="px-6 overflow-y-auto flex-1 divide-y divide-zinc-100 dark:divide-zinc-800 border-y border-zinc-100 dark:border-zinc-800">
+        {leads.map(l => (
+          <li key={l.id}>
+            <label className="flex items-start gap-3 py-2.5 cursor-pointer">
+              <input type="checkbox" checked={picked.has(l.id)} onChange={() => toggle(l.id)} className="accent-emerald-500 mt-0.5 w-3.5 h-3.5" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate" dir="auto">{l.name}</span>
+                  {l.score !== undefined && <ScoreBadge score={l.score} reasons={l.score_reasons} />}
+                  {l.ready === false && l.not_ready_reason && <span className="text-[10px] text-amber-600 dark:text-amber-400 whitespace-nowrap">{l.not_ready_reason}</span>}
+                </span>
+                <span className="block text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">{l.phone}</span>
+                {usesOwn && (l.message
+                  ? <span className="block mt-1 text-[11px] text-zinc-600 dark:text-zinc-300 line-clamp-2" dir="auto">{l.message}</span>
+                  : <span className="block mt-1 text-[11px] text-red-600 dark:text-red-400">No saved message: will be skipped</span>)}
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <div className="flex gap-3 px-6 py-4 shrink-0">
+        <button onClick={back} className={btnSecondary}><ArrowLeft size={13} /> Edit message</button>
+        <button onClick={next} disabled={checking || !picked.size} className={btnPrimary}>
+          {checking ? <><Spinner size={14} className="animate-spin" /> Checking…</> : <><ShieldCheck size={14} weight="fill" /> Check {picked.size} and estimate</>}
+        </button>
+      </div>
     </div>
   )
 }

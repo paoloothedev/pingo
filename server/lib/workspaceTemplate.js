@@ -45,7 +45,8 @@ export function copySetup(db, fromPid, toPid) {
   }
   const insSet = db.prepare('INSERT OR REPLACE INTO settings (project_id, key, value) VALUES (?, ?, ?)');
   for (const s of db.prepare('SELECT * FROM settings WHERE project_id = ?').all(fromPid)) {
-    if (!PRIVATE_SETTINGS.has(s.key)) { insSet.run(toPid, s.key, s.value); copied.settings++; }
+    // The AI key, AI settings and caches belong to one workspace (an agency's clients each bring their own)
+    if (!PRIVATE_SETTINGS.has(s.key) && !s.key.startsWith('ai_')) { insSet.run(toPid, s.key, s.value); copied.settings++; }
   }
   return copied;
 }

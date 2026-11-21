@@ -10,8 +10,8 @@ const SERVER_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 // `gmapsJobs`: optional { id: job } written to the jobs file before boot (jobs without projectId are
 // adopted by the Default workspace at startup).
-export async function startServer({ gmapsJobs, seedAdmin = true } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-test-'));
+export async function startServer({ gmapsJobs, seedAdmin = true, enforcePasswordChange = false } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-test-'));
   if (gmapsJobs) fs.writeFileSync(path.join(tmp, 'jobs.json'), JSON.stringify(gmapsJobs));
   const port = 20000 + Math.floor(Math.random() * 20000);
   const proc = spawn(process.execPath, ['index.js'], {
@@ -20,6 +20,7 @@ export async function startServer({ gmapsJobs, seedAdmin = true } = {}) {
       ...process.env,
       PORT: String(port),
       SEED_ADMIN: seedAdmin ? '1' : '0',
+      ALLOW_DEFAULT_PASSWORD: enforcePasswordChange ? '0' : '1',
       HOST: '127.0.0.1',
       DB_PATH: path.join(tmp, 'test.db'),
       GMAPS_JOBS_FILE: path.join(tmp, 'jobs.json'),
@@ -32,7 +33,7 @@ export async function startServer({ gmapsJobs, seedAdmin = true } = {}) {
     const timer = setTimeout(() => reject(new Error('server did not start:\n' + output)), 15000);
     const onData = (d) => {
       output += d;
-      if (output.includes('LeadDesk server running')) { clearTimeout(timer); resolve(); }
+      if (output.includes('Pingo server running')) { clearTimeout(timer); resolve(); }
     };
     proc.stdout.on('data', onData);
     proc.stderr.on('data', onData);

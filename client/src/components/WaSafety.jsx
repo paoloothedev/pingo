@@ -1,25 +1,30 @@
 import { useState, useEffect, useCallback } from 'react'
 import { ShieldCheck, Warning, X } from '@phosphor-icons/react'
-import { getWaHealth, getWaLimits, getWaNumbers, saveWaLimits, setWarmupDays, dismissWaAlert } from '../api'
+import { getWaHealth, getWaLimits, getWaNumbers, saveWaLimits, setWarmupDays, dismissWaAlert, markWaRestricted, clearWaRestriction, resumeWaOutreach } from '../api'
 
 const LEVEL = {
   good: { label: 'Healthy', cls: 'text-emerald-600 dark:text-emerald-400', bar: 'bg-emerald-500' },
   warning: { label: 'Warning — half volume', cls: 'text-amber-600 dark:text-amber-400', bar: 'bg-amber-500' },
   danger: { label: 'Danger — 20 % volume', cls: 'text-orange-600 dark:text-orange-400', bar: 'bg-orange-500' },
-  stopped: { label: 'Stopped (48 h)', cls: 'text-red-600 dark:text-red-400', bar: 'bg-red-500' },
+  stopped: { label: 'Outreach paused', cls: 'text-red-600 dark:text-red-400', bar: 'bg-red-500' },
+  restricted: { label: 'Restricted by WhatsApp', cls: 'text-red-600 dark:text-red-400', bar: 'bg-red-500' },
 }
 
 const EVENT_LABELS = {
-  disconnect: 'Disconnected', send_failed: 'Send failed', restricted: 'Account restricted', blocked: 'Blocked / reported',
+  auto_pause: 'Outreach paused', complaint: 'Complaint reply', restriction_cleared: 'Restriction cleared', pause_cleared: 'Outreach resumed', limits_tightened: 'Safer limits',
+  disconnect: 'Disconnected', offline: 'Server offline (not counted)', reconnected: 'Reconnected (not counted)', send_failed: 'Send failed', restricted: 'Account restricted', blocked: 'Blocked / reported',
   low_reply_rate: 'Low reply rate', low_delivery_rate: 'Low delivery rate', hard_stop: 'Hard stop', opt_out: 'Opt-out', number_linked: 'Number linked',
 }
 
 const FIELDS = [
-  ['maxNewChatsPerDay', 'New chats per day', 'First message to a contact. Warm-up may allow fewer.'],
+  ['maxNewChatsPerDay', 'New chats per day', 'First message to a contact. Warm-up may allow fewer. Safe: 15 or less.'],
+  ['maxNewChatsPerHour', 'New chats per hour', ''],
+  ['newChatGapMinSec', 'Min gap between first messages (s)', 'Default 4 min'],
+  ['newChatGapMaxSec', 'Max gap between first messages (s)', 'Default 12 min'],
   ['maxMessagesPerHour', 'Messages per hour', ''],
   ['maxMessagesPerMinute', 'Messages per minute', ''],
-  ['minDelaySec', 'Min gap between contacts (s)', ''],
-  ['maxDelaySec', 'Max gap between contacts (s)', ''],
+  ['minDelaySec', 'Min gap between follow-ups (s)', ''],
+  ['maxDelaySec', 'Max gap between follow-ups (s)', ''],
   ['windowStartHour', 'Send from (hour)', "Recipient's local time"],
   ['windowEndHour', 'Send until (hour)', ''],
   ['maxPerContactPerDay', 'Messages per contact per day', ''],
@@ -29,6 +34,7 @@ const FIELDS = [
 const TOGGLES = [
   ['warmup', 'Warm-up schedule for new numbers'],
   ['blockFridayMorning', 'No sending on Friday mornings'],
+  ['fridayOffKsa', 'No sending at all on Friday to Saudi numbers'],
   ['contentRules', 'Content rules for first messages (no links/prices, ends with a question, opt-out line)'],
 ]
 
@@ -62,6 +68,8 @@ export default function WaSafety({ canEdit, showToast }) {
   const [days, setDays] = useState('')
   const [saving, setSaving] = useState(false)
   const [numbers, setNumbers] = useState([])
+  const [safeCap, setSafeCap] = useState(15)
+  const act = async (fn, msg) => { try { setHealth(await fn()); showToast(msg) } catch (e) { showToast(e.message || 'Failed.', true) } }
 
   const loadHealth = useCallback(() => {
     getWaNumbers().then(setNumbers).catch(() => {})
@@ -69,12 +77,13 @@ export default function WaSafety({ canEdit, showToast }) {
   }, [])
   useEffect(() => {
     loadHealth()
-    getWaLimits().then(r => { setForm(r.limits); setBounds(r.bounds) }).catch(() => {})
+    getWaLimits().then(r => { setForm(r.limits); setBounds(r.bounds); if (r.safe_new_chats_per_day) setSafeCap(r.safe_new_chats_per_day) }).catch(() => {})
     const id = setInterval(loadHealth, 15000)
     return () => clearInterval(id)
   }, [loadHealth])
 
   const save = async () => {
+    if (Number(form.maxNewChatsPerDay) > safeCap && !confirm(`More than ${safeCap} first messages a day to strangers is what gets numbers restricted. Save ${form.maxNewChatsPerDay} anyway?`)) return
     setSaving(true)
     try {
       const r = await saveWaLimits(form)
@@ -115,13 +124,36 @@ export default function WaSafety({ canEdit, showToast }) {
             <div className="mt-1 h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
               <div className={`h-full ${lvl.bar}`} style={{ width: `${Math.max(2, health.score)}%` }} />
             </div>
-            {health.paused_until && <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">Resumes {new Date(health.paused_until).toLocaleString()}</p>}
           </div>
         </div>
+        {health.restricted_until && (
+          <div className="mb-4 rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-900/20 px-3 py-2.5 text-xs text-red-800 dark:text-red-300 space-y-1.5">
+            <p className="font-semibold">WhatsApp restricted this number: {health.restricted_reason}</p>
+            <p>All outreach (broadcasts, sequences, follow-ups, first messages) is blocked until {new Date(health.restricted_until).toLocaleString()}. You can still answer people who wrote to you in the last 24 h, slowly. Afterwards, at most 5 new chats a day for a week.</p>
+            {canEdit && <button onClick={() => confirm('Only clear this once WhatsApp has lifted the restriction on the phone. Continue?') && act(clearWaRestriction, 'Restriction cleared. A week of reduced volume follows.')}
+              className="underline underline-offset-2 font-medium">WhatsApp lifted it: clear the restriction</button>}
+          </div>
+        )}
+        {!health.restricted_until && health.paused_until && (
+          <div className="mb-4 rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-900/20 px-3 py-2.5 text-xs text-red-800 dark:text-red-300 space-y-1.5">
+            <p className="font-semibold">Outreach paused until {new Date(health.paused_until).toLocaleString()}</p>
+            <p>{health.pause_reason}. Replies to people who wrote in the last 24 h still work.</p>
+            {canEdit && <button onClick={() => confirm('Resume outreach before the pause ends? Only if you fixed the cause (e.g. cleaned the contact list or rewrote the messages).') && act(resumeWaOutreach, 'Outreach resumed.')}
+              className="underline underline-offset-2 font-medium">I fixed the cause: resume now</button>}
+          </div>
+        )}
+        {canEdit && !health.restricted_until && (
+          <p className="mb-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+            Did WhatsApp show a restriction or ban notice on the phone?{' '}
+            <button onClick={() => { const r = prompt('What did WhatsApp say? (optional)', 'Restricted: spam / bulk messaging'); if (r !== null) act(() => markWaRestricted(r), 'Outreach blocked for 24 h.') }}
+              className="underline underline-offset-2 text-red-600 dark:text-red-400">Mark this number as restricted</button>
+          </p>
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           <Stat label="New chats today" value={`${health.today.new_chats} / ${health.today.new_chat_limit}`} />
           <Stat label="Messages today" value={health.today.sent} />
-          <Stat label="Last hour" value={`${health.last_hour} / ${health.hour_limit}`} />
+          <Stat label="Last hour" value={`${health.last_hour} / ${health.hour_limit}`} sub={`${health.new_chats_last_hour ?? 0} / ${health.new_chat_hour_limit ?? 3} new chats`} />
+          <Stat label="First messages delivered" value={pct(health.new_chat_delivery_rate)} sub={health.new_chat_delivery_sample ? `last ${health.new_chat_delivery_sample} new chats · pauses under 75 %` : 'not enough data'} />
           <Stat label="Reply rate" value={pct(health.reply_rate)} sub={health.reply_sample ? `last ${health.reply_sample} new chats` : 'not enough data'} />
           <Stat label="Delivery rate" value={pct(health.delivery_rate)} sub={health.delivery_sample ? `last ${health.delivery_sample} messages` : 'not enough data'} />
           <Stat label="Warm-up" value={health.warmup.enabled ? (health.warmup.day === null ? 'not started' : `day ${health.warmup.day}`) : 'off'}
@@ -171,7 +203,7 @@ export default function WaSafety({ canEdit, showToast }) {
       )}
 
       {canEdit && (
-        <Card title="Number age" desc="A new number gets no new chats for 24 h, then 5, 8, 10… up to the daily cap over about two weeks. If this number has been used for outreach before, tell LeadDesk how long ago it started.">
+        <Card title="Number age" desc="A new number gets no new chats for 24 h, then 3 a day, 2 more every 3 days, up to the daily cap (15 by default). If this number has been used for outreach before, tell Pingo how long ago it started.">
           <div className="flex flex-wrap items-center gap-2">
             <input type="number" min="0" value={days} onChange={e => setDays(e.target.value)} placeholder="Days" className={`${inputCls} w-28`} />
             <button onClick={applyWarmup} className="inline-flex items-center px-4 h-9 rounded-lg text-xs font-medium border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800">
@@ -191,6 +223,7 @@ export default function WaSafety({ canEdit, showToast }) {
                 </span>
                 <input type="number" value={form[k]} disabled={!canEdit} onChange={e => setForm({ ...form, [k]: e.target.value })} className={`${inputCls} disabled:opacity-60`} />
                 {hint && <span className="block text-[10px] text-zinc-400 dark:text-zinc-500 mt-0.5">{hint}</span>}
+                {k === 'maxNewChatsPerDay' && Number(form[k]) > safeCap && <span className="block text-[10px] text-red-600 dark:text-red-400 mt-0.5">Above {safeCap} a day is risky: cold first messages to strangers are what get numbers restricted.</span>}
               </label>
             ))}
           </div>
@@ -203,8 +236,8 @@ export default function WaSafety({ canEdit, showToast }) {
             ))}
           </div>
           <label className="block mt-4">
-            <span className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">Opt-out line (added to first messages)</span>
-            <input value={form.optOutLine} disabled={!canEdit} dir="auto" onChange={e => setForm({ ...form, optOutLine: e.target.value })} className={`${inputCls} disabled:opacity-60`} />
+            <span className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">Opt-out lines (one per line; each first message gets one of them at random, so they never all end the same way)</span>
+            <textarea rows={3} value={form.optOutLine} disabled={!canEdit} dir="auto" onChange={e => setForm({ ...form, optOutLine: e.target.value })} className={`${inputCls} h-auto py-2 disabled:opacity-60`} />
           </label>
           {canEdit && (
             <button onClick={save} disabled={saving}

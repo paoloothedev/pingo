@@ -13,7 +13,7 @@ ENV NODE_ENV=production \
     CHROMIUM=/usr/bin/chromium \
     HOST=0.0.0.0 \
     PORT=3001 \
-    DB_PATH=/data/leaddesk.db \
+    DB_PATH=/data/pingo.db \
     WA_AUTH_DIR=/data/baileys_auth \
     GMAPS_JOBS_FILE=/data/jobs_data.json
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation ca-certificates \

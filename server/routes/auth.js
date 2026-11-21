@@ -9,7 +9,7 @@ const router = Router();
 
 const ALL_PERMISSIONS = [
   'dashboard.view',
-  'leads.view', 'leads.edit', 'leads.delete', 'leads.verify', 'leads.import',
+  'leads.view', 'leads.edit', 'leads.delete', 'leads.import',
   'campaigns.view', 'campaigns.edit', 'campaigns.delete', 'campaigns.send',
   'templates.view', 'templates.edit',
   'stages.view', 'stages.edit',
@@ -48,8 +48,19 @@ export function getUserById(accountId) {
     role: account.role,
     parent_id: account.parent_id,
     permissions: JSON.parse(account.permissions || '[]'),
+    must_change_password: !!account.must_change_password && process.env.ALLOW_DEFAULT_PASSWORD !== '1',
   };
 }
+
+// While an account still has the default password, it can only read who it is, log out and change that password.
+// ALLOW_DEFAULT_PASSWORD=1 turns this off (the test suite logs in as admin/admin on purpose).
+const PASSWORD_CHANGE_PATHS = [/^\/api\/auth\/(me|logout)$/, /^\/api\/accounts\/[^/]+\/change-password$/];
+export function blockedUntilPasswordChange(user, url) {
+  if (!user?.must_change_password || process.env.ALLOW_DEFAULT_PASSWORD === '1') return false;
+  const path = String(url || '').split('?')[0];
+  return !PASSWORD_CHANGE_PATHS.some(re => re.test(path));
+}
+const PASSWORD_CHANGE_ERROR = { error: 'Change the default password first (Settings → Account).', code: 'password_change_required' };
 
 export function parseCookies(header = '') {
   const cookies = {};
@@ -68,10 +79,19 @@ export function hashToken(token) {
 export function getUserFromApiToken(token) {
   if (!token || typeof token !== 'string' || !token.startsWith('ldk_')) return null;
   const db = getDB();
-  const row = db.prepare('SELECT id, account_id FROM api_tokens WHERE token_hash = ?').get(hashToken(token));
+  const row = db.prepare('SELECT id, account_id, scope FROM api_tokens WHERE token_hash = ?').get(hashToken(token));
   if (!row) return null;
   db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(Date.now(), row.id);
-  return getUserById(row.account_id);
+  const user = getUserById(row.account_id);
+  return user && { ...user, token_scope: row.scope === 'read' ? 'read' : 'full' };
+}
+
+// A read-only token may read anything its user can, plus the broadcast dry run (it sends nothing).
+const READ_ONLY_WRITES = [/^\/api\/jobs\/estimate$/];
+function blockedForReadOnly(user, method, url) {
+  if (user?.token_scope !== 'read' || method === 'GET' || method === 'HEAD') return false;
+  const path = String(url || '').split('?')[0];
+  return !READ_ONLY_WRITES.some(re => re.test(path));
 }
 
 // Accepts the session cookie, or `Authorization: Bearer ldk_…` (personal access token).
@@ -80,6 +100,8 @@ export function authMiddleware(req, res, next) {
   if (bearer) {
     const user = getUserFromApiToken(bearer);
     if (!user) return res.status(401).json({ error: 'Invalid token' });
+    if (blockedUntilPasswordChange(user, req.originalUrl)) return res.status(403).json(PASSWORD_CHANGE_ERROR);
+    if (blockedForReadOnly(user, req.method, req.originalUrl)) return res.status(403).json({ error: 'This token is read-only' });
     req.user = user;
     return next();
   }
@@ -87,6 +109,7 @@ export function authMiddleware(req, res, next) {
   if (!token) return res.status(401).json({ error: 'Not authenticated' });
   const user = getUserFromToken(token);
   if (!user) return res.status(401).json({ error: 'Session expired' });
+  if (blockedUntilPasswordChange(user, req.originalUrl)) return res.status(403).json(PASSWORD_CHANGE_ERROR);
   req.user = user;
   next();
 }
@@ -140,6 +163,10 @@ router.post('/login', wrap(async (req, res) => {
   }
   clearFailures(ip);
 
+  const defaultPassword = account.username === 'admin' && password === 'admin';
+  if (defaultPassword && !account.must_change_password) {
+    getDB().prepare('UPDATE accounts SET must_change_password = 1 WHERE id = ?').run(account.id);
+  }
   startSession(req, res, account);
   logAudit('login', 'account', account.id, account.username);
   res.json({
@@ -148,7 +175,8 @@ router.post('/login', wrap(async (req, res) => {
     display_name: account.display_name,
     role: account.role,
     permissions: JSON.parse(account.permissions || '[]'),
-    default_password: account.username === 'admin' && password === 'admin',
+    default_password: defaultPassword,
+    must_change_password: (defaultPassword || !!account.must_change_password) && process.env.ALLOW_DEFAULT_PASSWORD !== '1',
   });
 }));
 

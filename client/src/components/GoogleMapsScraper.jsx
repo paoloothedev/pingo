@@ -64,7 +64,7 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
         setJobDetail(detail)
         // An auto-import runs right after the scrape finishes: keep polling until it's in
         const importing = detail.options?.autoImport && detail.result_count > 0 && !detail.imported && !detail.import_error
-        if (detail.status === 'failed' || (detail.status === 'completed' && !importing)) {
+        if (detail.status === 'failed' || detail.status === 'no_results' || (detail.status === 'completed' && !importing)) {
           clearInterval(interval)
           loadJobs()
           if (detail.imported && refresh) refresh()
@@ -305,6 +305,7 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                   </span>
                 )}
                 {jobDetail.status === 'failed' && <span className="text-red-500">Failed: {jobDetail.error}</span>}
+                {jobDetail.status === 'no_results' && <span className="text-amber-600 dark:text-amber-400">No results. {jobDetail.error}</span>}
                 {jobDetail.imported && (
                   <span className="text-zinc-600 dark:text-zinc-300"> · {jobDetail.imported.added} added to Contacts ({jobDetail.imported.skipped} duplicates skipped)</span>
                 )}
@@ -444,12 +445,13 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                 <div className={`w-2 h-2 rounded-full shrink-0 ${
                   job.status === 'completed' ? 'bg-emerald-500' :
                   job.status === 'running' ? 'bg-amber-500 animate-pulse' :
-                  job.status === 'failed' ? 'bg-red-500' : 'bg-zinc-300 dark:bg-zinc-600'
+                  job.status === 'failed' ? 'bg-red-500' :
+                  job.status === 'no_results' ? 'bg-amber-500' : 'bg-zinc-300 dark:bg-zinc-600'
                 }`} />
                 <div className="flex-1 min-w-0">
                   <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate block">{job.name || job.queries?.[0]}</span>
                   <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
-                    {job.status}
+                    {job.status === 'no_results' ? 'no results' : job.status}
                     {job.result_count > 0 && <span className="text-emerald-600 dark:text-emerald-400 font-medium"> · {job.result_count} records</span>}
                     {job.imported && <span> · {job.imported.added} in Contacts</span>}
                     {job.queries?.length > 1 && <span className="text-zinc-400"> · {job.queries.length} keywords</span>}

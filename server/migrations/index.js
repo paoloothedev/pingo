@@ -18,9 +18,17 @@ import * as m014 from './014-scheduled-broadcasts.js';
 import * as m015 from './015-wa-numbers-campaign-links.js';
 import * as m016 from './016-lead-category.js';
 import * as m017 from './017-wa-inbox.js';
-import * as m018 from './018-files.js';
+import * as m018 from './018-lead-quality.js';
+import * as m019 from './019-must-change-password.js';
+import * as m020 from './020-activities-tasks.js';
+import * as m021 from './021-ai.js';
+import * as m022 from './022-sequences.js';
+import * as m023 from './023-token-scope.js';
+import * as m024 from './024-safer-whatsapp.js';
+import * as m025 from './025-followups.js';
+import * as m026 from './026-meetings.js';
 
-export const MIGRATIONS = [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018];
+export const MIGRATIONS = [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026];
 
 export function runMigrations(db) {
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)');

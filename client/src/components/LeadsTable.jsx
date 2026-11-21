@@ -4,13 +4,16 @@ import {
   MagnifyingGlass, Funnel, CheckCircle, XCircle, Trash,
   ArrowSquareOut, UserPlus, CaretRight, PaperPlaneTilt, Copy
 } from '@phosphor-icons/react'
-import { getLeads, updateLead, deleteLead, bulkAction, addLeadsToCampaign, getProjectMembers, getCustomFields, getViews, createView, deleteView, getCategories, createCampaign } from '../api'
+import { getLeads, updateLead, deleteLead, bulkAction, addLeadsToCampaign, getProjectMembers, getCustomFields, getViews, createView, deleteView, getCategories, createCampaign, checkWhatsApp } from '../api'
 import { canI } from '../permissions'
 import { formatCustomValue } from './CustomFieldInputs'
 import Pagination from './Pagination'
 import { LIFECYCLE } from '../lifecycle'
 import WhatsAppSend from './WhatsAppSend'
 import { copyText } from '../clipboard'
+import { ScoreBadge, ReadyBadge } from './Quality'
+import AiWriteModal from './AiWriteModal'
+import { EnrollModal } from './Sequences'
 
 function socialLinks(l) {
   return (
@@ -42,7 +45,10 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
   const [limit, setLimit] = useState(() => Number(localStorage.getItem('leadsPageSize')) || 50)
   const [total, setTotal] = useState(0)
   const [search, setSearch] = useState('')
-  const [fVerified, setFVerified] = useState('')
+  const [fReady, setFReady] = useState('')
+  const [fWa, setFWa] = useState('')
+  const [fSort, setFSort] = useState('')
+  const [checkingWa, setCheckingWa] = useState(false)
   const [fPhone, setFPhone] = useState('')
   const [fStage, setFStage] = useState('')
   const [fCampUse, setFCampUse] = useState('')
@@ -69,12 +75,16 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
   const [showBulkTag, setShowBulkTag] = useState(false)
   const [showBulkCampaign, setShowBulkCampaign] = useState(false)
   const [showBulkWhatsApp, setShowBulkWhatsApp] = useState(false)
+  const [aiJob, setAiJob] = useState(null)
+  const [enrolling, setEnrolling] = useState(false)
 
   const loadLeads = useCallback(async () => {
     try {
       const params = { status: 'active' }
       if (search) params.search = search
-      if (fVerified) params.verified = fVerified
+      if (fReady) params.ready = fReady
+      if (fWa) params.waStatus = fWa
+      if (fSort === 'score') { params.sortBy = 'score'; params.sortOrder = 'desc' }
       if (fPhone) params.phoneStatus = fPhone
       if (fStage) params.stage = fStage
       if (fCampUse) params.campaignUse = fCampUse
@@ -96,9 +106,9 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
       setTotal(data.total)
       setSelected(new Set())
     } catch {}
-  }, [search, fVerified, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom, page, limit])
+  }, [search, fReady, fWa, fSort, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom, page, limit])
 
-  useEffect(() => { setPage(1) }, [search, fVerified, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom])
+  useEffect(() => { setPage(1) }, [search, fReady, fWa, fSort, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom])
   useEffect(() => { getCategories().then(setCategories).catch(() => {}) }, [refreshId])
 
   // Saved views store the whole filter state
@@ -108,9 +118,9 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
     ? byUse.filter(t => !q || t.name.toLowerCase().includes(q) || fTag.includes(t.id))
     : byUse.filter((t, i) => i < TOP_TAGS || fTag.includes(t.id))
 
-  const currentFilters = () => ({ search, fVerified, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom })
+  const currentFilters = () => ({ search, fReady, fWa, fSort, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom })
   const applyFilters = (f = {}) => {
-    setSearch(f.search || ''); setFVerified(f.fVerified || ''); setFPhone(f.fPhone || ''); setFStage(f.fStage || '')
+    setSearch(f.search || ''); setFReady(f.fReady || ''); setFWa(f.fWa || ''); setFSort(f.fSort || ''); setFPhone(f.fPhone || ''); setFStage(f.fStage || '')
     setFCampUse(f.fCampUse || ''); setFSocial(!!f.fSocial); setFTag(f.fTag || []); setFTagNot(!!f.fTagNot)
     setFTagMode(f.fTagMode || 'any'); setFCategory(f.fCategory || ''); setFLifecycle(f.fLifecycle || ''); setFOwner(f.fOwner || ''); setFCustom(f.fCustom || {})
   }
@@ -158,12 +168,14 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
     }
   }
 
-  const quickVerify = async (id) => {
+  const runWaCheck = async () => {
+    setCheckingWa(true)
     try {
-      await updateLead(id, { verified: true })
-      showToast('Lead verified.')
+      const r = await checkWhatsApp(selected.size ? [...selected] : undefined)
+      showToast(`Checked ${r.checked}: ${r.on_whatsapp} on WhatsApp, ${r.not_on_whatsapp} not${r.failed ? `, ${r.failed} failed` : ''}.`)
       refresh()
-    } catch { showToast('Failed to verify.', true) }
+    } catch (err) { showToast(err.message || 'Could not check numbers.', true) }
+    setCheckingWa(false)
   }
 
   const handleDeleteRow = async (id, name) => {
@@ -240,6 +252,10 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
             {l}
           </button>
         ))}
+        <button onClick={() => goView('dead')} title="Contacts with no usable phone, or moved out by hand"
+          className="px-3 h-9 -mb-px text-xs font-medium border-b-2 border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 ml-auto">
+          Dead list
+        </button>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -273,11 +289,23 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
           <input type="text" placeholder="Search name, phone, notes..." value={search} onChange={e => setSearch(e.target.value)}
             className="h-9 w-52 pl-8 pr-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors" />
         </div>
-        <select value={fVerified} onChange={e => setFVerified(e.target.value)}
+        <select value={fReady} onChange={e => setFReady(e.target.value)} title="Ready = valid number, not known to be off WhatsApp, never messaged, not opted out"
           className="h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-700 dark:text-zinc-300 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors">
-          <option value="">Verified: any</option>
-          <option value="yes">Verified only</option>
-          <option value="no">Unverified only</option>
+          <option value="">Ready: any</option>
+          <option value="yes">Ready to contact</option>
+          <option value="no">Not ready</option>
+        </select>
+        <select value={fWa} onChange={e => setFWa(e.target.value)}
+          className="h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-700 dark:text-zinc-300 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors">
+          <option value="">WhatsApp: any</option>
+          <option value="yes">On WhatsApp</option>
+          <option value="no">Not on WhatsApp</option>
+          <option value="unknown">Not checked</option>
+        </select>
+        <select value={fSort} onChange={e => setFSort(e.target.value)}
+          className="h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-700 dark:text-zinc-300 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors">
+          <option value="">Sort: newest</option>
+          <option value="score">Sort: best score</option>
         </select>
         <select value={fPhone} onChange={e => setFPhone(e.target.value)}
           className="h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-700 dark:text-zinc-300 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors">
@@ -356,7 +384,7 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
             </button>
           )}
         </div>
-        <button onClick={() => { setSearch(''); setFVerified(''); setFPhone(''); setFStage(''); setFCampUse(''); setFSocial(false); setFTag([]); setFTagNot(false); setFTagMode('any'); setFCategory(''); setFLifecycle(''); setFOwner(''); setFCustom({}) }}
+        <button onClick={() => { setSearch(''); setFReady(''); setFWa(''); setFSort(''); setFPhone(''); setFStage(''); setFCampUse(''); setFSocial(false); setFTag([]); setFTagNot(false); setFTagMode('any'); setFCategory(''); setFLifecycle(''); setFOwner(''); setFCustom({}) }}
           className="h-9 px-3 rounded-lg text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors">
           Clear
         </button>
@@ -372,11 +400,11 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
             </label>
             <span className="text-[11px] text-zinc-400 dark:text-zinc-500">{selected.size} selected</span>
             <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-700 mx-1" />
-            {canI('leads.verify') && (
-            <button onClick={() => doBulk('verify')}
-              className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors active:scale-[0.98]">
+            {canI('leads.edit') && (
+            <button onClick={runWaCheck} disabled={checkingWa} title="Look up which of these numbers are on WhatsApp (sends nothing)"
+              className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors active:scale-[0.98] disabled:opacity-50">
               <CheckCircle size={12} className="mr-1.5" />
-              Verify
+              {checkingWa ? 'Checking…' : 'Check WhatsApp'}
             </button>
             )}
             {canI('leads.edit') && (
@@ -459,6 +487,24 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
                 {(campaigns || []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             )}
+            {canI('leads.edit') && (
+            <>
+              <button onClick={() => setAiJob('write')} title="Write a personal first message for each selected contact (drafts only)"
+                className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-900/20 transition-colors">
+                AI: write messages
+              </button>
+              <button onClick={() => setAiJob('fit')} title="Score how well each selected business fits what you sell"
+                className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-900/20 transition-colors">
+                AI: fit score
+              </button>
+            </>
+            )}
+            {canI('campaigns.send') && (
+            <button onClick={() => setEnrolling(true)} title="Send a first message and follow-ups that stop when they reply"
+              className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors">
+              Add to sequence…
+            </button>
+            )}
             {canI('campaigns.send') && (
             <button onClick={() => setShowBulkWhatsApp(true)}
               className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium bg-emerald-500 text-white hover:bg-emerald-600 transition-colors active:scale-[0.98]">
@@ -470,6 +516,8 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
         </div>
       )}
 
+      {enrolling && <EnrollModal leadIds={[...selected]} close={() => setEnrolling(false)} showToast={showToast} onDone={refresh} />}
+      {aiJob && <AiWriteModal mode={aiJob} leadIds={[...selected]} close={() => setAiJob(null)} showToast={showToast} onDone={refresh} />}
       {showBulkWhatsApp && (
         <WhatsAppSend
           leads={leads.filter(l => selected.has(l.id))}
@@ -505,7 +553,8 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Email</th>
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Links</th>
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Stage</th>
-                  <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Verified</th>
+                  <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Score</th>
+                  <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Ready</th>
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Campaign</th>
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Tags</th>
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Notes</th>
@@ -558,12 +607,8 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
                         {getStage(l.stage_id)?.name}
                       </span>
                     </td>
-                    <td className="py-3 px-4">
-                      {l.verified
-                        ? <span className="inline-flex items-center gap-0.5 px-1.5 h-5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"><CheckCircle size={10} weight="fill" /> Yes</span>
-                        : <span className="inline-flex items-center gap-0.5 px-1.5 h-5 rounded text-[10px] font-medium bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-400"><XCircle size={10} weight="fill" /> No</span>
-                      }
-                    </td>
+                    <td className="py-3 px-4"><ScoreBadge score={l.score} reasons={l.score_reasons} /></td>
+                    <td className="py-3 px-4"><ReadyBadge ready={l.ready} reason={l.not_ready_reason} /></td>
                     <td className="py-3 px-4 text-xs text-zinc-500 dark:text-zinc-400">
                       {l.campaigns?.length ? (
                         <div className="flex flex-col items-start gap-0.5">
@@ -590,12 +635,6 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
                           <button onClick={async () => { const ok = await copyText(l.message); showToast(ok ? 'Message copied.' : 'Could not copy.', !ok) }} title="Copy message"
                             className="inline-flex items-center justify-center w-6 h-6 rounded text-[10px] font-medium bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition-colors active:scale-[0.95]">
                             <Copy size={12} />
-                          </button>
-                        )}
-                        {!l.verified && canI('leads.verify') && (
-                          <button onClick={() => quickVerify(l.id)}
-                            className="inline-flex items-center justify-center w-6 h-6 rounded text-[10px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors active:scale-[0.95]">
-                            <CheckCircle size={12} />
                           </button>
                         )}
                         <button onClick={() => openLeadModal(l.id)}

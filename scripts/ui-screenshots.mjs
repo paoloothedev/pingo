@@ -1,9 +1,9 @@
-// Headless visual check for agents (no GUI needed). Uses the system Chromium (/usr/bin/chromium) through the
+// Headless visual check (no GUI needed). Uses the system Chromium (/usr/bin/chromium) through the
 // server's Playwright. Screenshots every main view in light, dark and mobile; prints console errors.
 //
 //   node scripts/ui-screenshots.mjs --base http://127.0.0.1:3104 --project <projectId> --out /tmp/shots [--views leads,deals]
 //
-// Run the server against a COPY of the DB (see AGENTS.md §6), never against live data you mind changing.
+// Run the server against a COPY of the DB, never against live data you mind changing.
 import { chromium } from '../server/node_modules/playwright/index.mjs';
 import fs from 'fs';
 
@@ -25,7 +25,7 @@ const modes = [
 ];
 for (const m of modes) {
   const ctx = await browser.newContext({ viewport: { width: m.width, height: m.height } });
-  await ctx.addInitScript((d) => { try { localStorage.setItem('darkMode', String(d)); localStorage.setItem('leaddesk_tour_done', '1') } catch {} }, m.dark);
+  await ctx.addInitScript((d) => { try { localStorage.setItem('darkMode', String(d)); localStorage.setItem('pingo_tour_done', '1') } catch {} }, m.dark);
   const page = await ctx.newPage();
   page.on('console', msg => { if (msg.type() === 'error' && !msg.text().includes('401')) errors.push(`[${m.name}] ${page.url()}: ${msg.text()}`); });
   page.on('pageerror', e => errors.push(`[${m.name}] ${page.url()}: ${e.message}`));

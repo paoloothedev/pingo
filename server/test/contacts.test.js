@@ -11,7 +11,7 @@ import * as m006 from '../migrations/006-contacts.js';
 const Database = createRequire(import.meta.url)('better-sqlite3');
 
 test('migration 006 merges clients into contacts without duplicates', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-m006-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-m006-'));
   const db = new Database(path.join(tmp, 'm.db'));
   try {
     m001.up(db);

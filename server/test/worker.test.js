@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-worker-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-worker-'));
 process.env.DB_PATH = path.join(tmp, 'w.db');
 const { getDB } = await import('../db.js');
 const W = await import('../worker/index.js');

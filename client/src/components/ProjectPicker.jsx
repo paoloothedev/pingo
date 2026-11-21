@@ -103,7 +103,7 @@ export default function ProjectPicker({ user, onLogout, darkMode, toggleDarkMode
         <div className="max-w-6xl mx-auto px-4 md:px-8 h-14 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.2)]" />
-            <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight">LeadDesk</span>
+            <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight">Pingo</span>
           </div>
           <div className="flex items-center gap-2">
             <button

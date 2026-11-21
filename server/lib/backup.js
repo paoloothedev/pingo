@@ -29,6 +29,14 @@ export function exportProject(db, pid) {
     message_templates: all('SELECT * FROM message_templates WHERE project_id = ?'),
     wa_inbox_chats: all('SELECT * FROM wa_inbox_chats WHERE project_id = ?'),
     wa_inbox_messages: all('SELECT * FROM wa_inbox_messages WHERE project_id = ? ORDER BY at'),
+    activities: all('SELECT * FROM activities WHERE project_id = ? ORDER BY created_at'),
+    tasks: all('SELECT * FROM tasks WHERE project_id = ? ORDER BY created_at'),
+    // Sequence definitions only: who is enrolled where is live sending state and isn't restored
+    sequences: all('SELECT * FROM sequences WHERE project_id = ? ORDER BY created_at'),
+    // Follow-ups: templates, the assets library (uploaded files themselves aren't in the backup) and what went to whom
+    followup_templates: all('SELECT * FROM followup_templates WHERE project_id = ? ORDER BY created_at'),
+    assets: all('SELECT * FROM assets WHERE project_id = ? ORDER BY created_at'),
+    asset_sends: all('SELECT * FROM asset_sends WHERE project_id = ? ORDER BY sent_at'),
   };
 }
 
@@ -72,6 +80,11 @@ export function restoreProject(db, pid, data) {
   if (Array.isArray(data.custom_fields)) wipe.push('DELETE FROM custom_fields WHERE project_id = ?');
   if (Array.isArray(data.message_templates)) wipe.push('DELETE FROM message_templates WHERE project_id = ?');
   if (Array.isArray(data.wa_inbox_chats)) wipe.push('DELETE FROM wa_inbox_messages WHERE project_id = ?', 'DELETE FROM wa_inbox_chats WHERE project_id = ?');
+  if (Array.isArray(data.activities)) wipe.push('DELETE FROM activities WHERE project_id = ?');
+  if (Array.isArray(data.tasks)) wipe.push('DELETE FROM tasks WHERE project_id = ?');
+  if (Array.isArray(data.sequences)) wipe.push('DELETE FROM sequence_enrollments WHERE project_id = ?', 'DELETE FROM sequences WHERE project_id = ?');
+  if (Array.isArray(data.followup_templates)) wipe.push('DELETE FROM followup_templates WHERE project_id = ?');
+  if (Array.isArray(data.asset_sends)) wipe.push('DELETE FROM asset_sends WHERE project_id = ?', 'DELETE FROM followup_log WHERE project_id = ?');
   for (const sql of wipe) db.prepare(sql).run(pid);
 
   const ins = (sql) => db.prepare(sql);
@@ -100,15 +113,24 @@ export function restoreProject(db, pid, data) {
 
   const LIFECYCLES = ['lead', 'qualified', 'customer', 'churned'];
   const insLead = ins(`INSERT INTO leads (id, name, phone, phone_valid, email, facebook, instagram, tiktok, link, location, notes, status,
-    verified, stage_id, created_at, dead_at, project_id, lifecycle, owner_id, company_id, source, custom, updated_at, message, do_not_contact, category)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    verified, stage_id, created_at, dead_at, project_id, lifecycle, owner_id, company_id, source, custom, updated_at, message, do_not_contact, category,
+    rating, review_count, wa_status, wa_checked_at, ai_fit, ai_fit_reason,
+    followup_message, next_followup_at, followups_sent, last_outbound_at, last_inbound_at, next_step, temperature, offer_quoted, segment, meeting_at, meeting_link)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const ts = (v) => (Number.isFinite(v) && v > 0 ? v : null);
   for (const l of data.leads) {
     const id = nid('lead'); map.lead.set(l.id, id);
     insLead.run(id, str(l.name, 500), str(l.phone, 50), l.phone_valid ? 1 : 0, str(l.email, 320), str(l.facebook, 1000), str(l.instagram, 1000),
       str(l.tiktok, 1000), str(l.link, 1000), str(l.location, 2000), str(l.notes, 20000), l.status === 'dead' ? 'dead' : 'active',
       l.verified ? 1 : 0, map.stage.get(l.stage_id) || fallbackStage, l.created_at || now, l.dead_at || null, pid,
       LIFECYCLES.includes(l.lifecycle) ? l.lifecycle : 'lead', owner(l.owner_id), map.company.get(l.company_id) || null,
-      str(l.source, 50), json(l.custom), l.updated_at || null, str(l.message, 10000), l.do_not_contact ? 1 : 0, l.category ? str(l.category, 120) : null);
+      str(l.source, 50), json(l.custom), l.updated_at || null, str(l.message, 10000), l.do_not_contact ? 1 : 0, l.category ? str(l.category, 120) : null,
+      Number.isFinite(l.rating) ? l.rating : null, Number.isInteger(l.review_count) ? l.review_count : null,
+      ['yes', 'no'].includes(l.wa_status) ? l.wa_status : null, Number.isFinite(l.wa_checked_at) ? l.wa_checked_at : null,
+      Number.isInteger(l.ai_fit) ? Math.max(0, Math.min(100, l.ai_fit)) : null, l.ai_fit_reason ? str(l.ai_fit_reason, 500) : null,
+      str(l.followup_message, 10000), ts(l.next_followup_at), Number.isInteger(l.followups_sent) && l.followups_sent >= 0 ? l.followups_sent : 0,
+      ts(l.last_outbound_at), ts(l.last_inbound_at), str(l.next_step, 500), ['hot', 'warm', 'cold', 'partner'].includes(l.temperature) ? l.temperature : null,
+      str(l.offer_quoted, 500), str(l.segment, 60), ts(l.meeting_at), /^https?:\/\//i.test(l.meeting_link || '') ? str(l.meeting_link, 1000) : '');
   }
   const insSH = ins('INSERT INTO stage_history (lead_id, stage_id, at) VALUES (?, ?, ?)');
   for (const h of data.stage_history || []) {
@@ -201,6 +223,66 @@ export function restoreProject(db, pid, data) {
       insMsg.run(nid('wam'), pid, chatIds.get(m.chat_id), m.wa_msg_id ? str(m.wa_msg_id, 200) : null, m.direction === 'in' ? 'in' : 'out', str(m.source, 20) || 'contact', str(m.type, 20) || 'text',
         str(m.text, 70000), m.original_text ? str(m.original_text, 70000) : null, owner(m.account_id), m.sender_phone ? str(m.sender_phone, 30) : null, Number.isInteger(m.status) ? m.status : null,
         m.media_state ? 'unavailable' : null, m.media_mime ? str(m.media_mime, 200) : null, m.media_name ? str(m.media_name, 500) : null, Number(m.media_size) || null, m.at || now, m.edited_at || null, m.deleted_at || null);
+    }
+  }
+
+  // Timeline and tasks: their record ids are remapped; entries whose record isn't in the backup are dropped
+  const remap = (type, id) => (type === 'contact' ? map.lead : type === 'company' ? map.company : type === 'deal' ? map.deal : null)?.get(id) || null;
+  if (Array.isArray(data.activities)) {
+    const insAct = ins(`INSERT INTO activities (id, project_id, entity_type, entity_id, type, body, meta, account_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const a of data.activities) {
+      const target = remap(a.entity_type, a.entity_id);
+      if (!target) continue;
+      insAct.run(nid('act'), pid, a.entity_type, target, ['note', 'call', 'meeting', 'email', 'ai', 'system'].includes(a.type) ? a.type : 'note',
+        str(a.body, 20000), a.meta ? json(a.meta) : null, owner(a.account_id), a.created_at || now);
+    }
+  }
+  if (Array.isArray(data.tasks)) {
+    const insTask = ins(`INSERT INTO tasks (id, project_id, title, notes, due_at, priority, assignee_id, entity_type, entity_id, source, created_by, created_at, done_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const t of data.tasks) {
+      const target = t.entity_type ? remap(t.entity_type, t.entity_id) : null;
+      if (t.entity_type && !target) continue;
+      insTask.run(nid('task'), pid, str(t.title, 300) || 'Task', str(t.notes, 5000), Number.isFinite(t.due_at) ? t.due_at : null,
+        ['low', 'normal', 'high'].includes(t.priority) ? t.priority : 'normal', owner(t.assignee_id), target ? t.entity_type : null, target,
+        str(t.source, 20) || 'manual', owner(t.created_by), t.created_at || now, Number.isFinite(t.done_at) ? t.done_at : null);
+    }
+  }
+
+  if (Array.isArray(data.sequences)) {
+    const insSeq = ins('INSERT INTO sequences (id, project_id, name, steps, active, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const s of data.sequences) {
+      let steps = [];
+      try { steps = (typeof s.steps === 'string' ? JSON.parse(s.steps) : s.steps || []).slice(0, 10).map(x => ({ message: str(x?.message, 4000), delay_days: Math.max(0, Math.min(90, Number(x?.delay_days) || 0)) })).filter(x => x.message); } catch {}
+      if (!steps.length) continue;
+      // Restored paused: sending starts again only when someone switches it on
+      insSeq.run(nid('seq'), pid, str(s.name, 120) || 'Sequence', JSON.stringify(steps), 0, owner(s.created_by), s.created_at || now, now);
+    }
+  }
+
+  if (Array.isArray(data.followup_templates)) {
+    const insFT = ins('INSERT INTO followup_templates (id, project_id, segment, name, body, step, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const t of data.followup_templates) {
+      if (!str(t.body, 4000).trim()) continue;
+      insFT.run(nid('ftpl'), pid, str(t.segment, 60), str(t.name, 120) || 'Template', str(t.body, 4000), Number.isInteger(t.step) && t.step >= 1 && t.step <= 20 ? t.step : null, t.created_at || now, now);
+    }
+  }
+  const assetIds = new Map();
+  if (Array.isArray(data.assets)) {
+    // Links come back; uploaded files are not in the backup, so their entries are left out
+    const insAsset = ins('INSERT INTO assets (id, project_id, kind, name, url, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const a of data.assets) {
+      if (a.file_name || !/^https?:\/\//i.test(a.url || '')) continue;
+      const id = nid('ast'); assetIds.set(a.id, id);
+      insAsset.run(id, pid, ['pdf', 'video', 'link', 'image', 'other'].includes(a.kind) ? a.kind : 'link', str(a.name, 200) || 'Asset', str(a.url, 1000), str(a.notes, 1000), a.created_at || now);
+    }
+  }
+  if (Array.isArray(data.asset_sends)) {
+    const insAS = ins('INSERT INTO asset_sends (id, project_id, lead_id, asset_id, kind, name, url, note, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const a of data.asset_sends) {
+      if (!map.lead.has(a.lead_id)) continue;
+      insAS.run(nid('asnd'), pid, map.lead.get(a.lead_id), assetIds.get(a.asset_id) || null, ['pdf', 'video', 'link', 'image', 'other'].includes(a.kind) ? a.kind : 'other',
+        str(a.name, 300) || 'Asset', str(a.url, 1000), str(a.note, 500), a.sent_at || now);
     }
   }
 

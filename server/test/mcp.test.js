@@ -165,8 +165,9 @@ test('mcp: preview, schedule, reschedule and cancel a WhatsApp broadcast; tune l
 
 test('mcp teaches the tool and guards tags', async () => {
   const c = await mcp(token);
-  assert.match((await call(c, 'get_guide')).data, /verified: the USER reviewed/);
-  assert.match(c.getInstructions(), /never set it unless asked/);
+  assert.match((await call(c, 'get_guide')).data, /score \(0–100\)/);
+  assert.ok(!/verified/i.test((await call(c, 'get_guide')).data), 'the old manual flag is gone from the guide');
+  assert.match(c.getInstructions(), /REAL WhatsApp messages/);
   // No silent tag creation
   assert.equal((await call(c, 'manage_tags', { workspace_id: pid, action: 'create', name: 'Random' })).error, true);
   assert.equal((await call(c, 'api_request', { method: 'POST', path: '/tags', workspace_id: pid, body: { name: 'Random' } })).error, true);
@@ -180,7 +181,7 @@ test('mcp teaches the tool and guards tags', async () => {
   assert.equal(camp.contacts, 0);
   const lead = (await root.as(pid).post('/contacts', { name: 'For later', phone: '201000000821' })).body.id;
   assert.equal((await call(c, 'add_to_campaign', { workspace_id: pid, campaign_id: camp.id, contact_ids: [lead] })).data.added, 1);
-  assert.equal((await call(c, 'list_contacts', { workspace_id: pid, verified: 'no', search: 'For later' })).data.total, 1);
+  assert.equal((await call(c, 'list_contacts', { workspace_id: pid, ready: 'yes', search: 'For later' })).data.total, 1);
   assert.ok('categories' in (await call(c, 'workspace_overview', { workspace_id: pid })).data);
   await c.close();
 });
@@ -197,5 +198,102 @@ test('mcp: a token only reaches its own workspaces and permissions', async () =>
   assert.equal((await call(c, 'whatsapp_status', { workspace_id: other })).error, true);
   assert.match((await call(c, 'whatsapp_status', { workspace_id: pid })).data, /403/, 'no WhatsApp permission');
   assert.equal((await call(c, 'send_broadcast', { workspace_id: pid, contact_ids: ['x'], message: 'Hi?', user_confirmed: true })).error, true);
+  await c.close();
+});
+
+test('mcp: tasks, notes, deals, sequences and the daily brief', async () => {
+  const c = await mcp(token, { inUrl: false });
+  const lead = (await root.as(pid).post('/contacts', { name: 'Timeline Cafe', phone: '201000000822' })).body.id;
+  const task = (await call(c, 'create_task', { workspace_id: pid, title: 'Call back', due: '2030-01-02T10:00:00+03:00', contact_id: lead })).data;
+  assert.equal(task.about, 'contact: Timeline Cafe');
+  assert.ok((await call(c, 'list_tasks', { workspace_id: pid, contact_id: lead })).data.some(t => t.id === task.id));
+  assert.equal((await call(c, 'update_task', { workspace_id: pid, task_id: task.id, done: true })).data.done, true);
+  await call(c, 'add_note', { workspace_id: pid, contact_id: lead, type: 'call', text: 'Owner wants a quote next week' });
+  const tl = (await call(c, 'get_timeline', { workspace_id: pid, contact_id: lead })).data;
+  assert.ok(tl.some(e => e.type === 'call' && /quote/.test(e.text)));
+  const deal = (await call(c, 'save_deal', { workspace_id: pid, title: 'Website', value: 500, contact_id: lead })).data;
+  assert.equal((await call(c, 'save_deal', { workspace_id: pid, deal_id: deal.id, value: 650 })).data.value, 650);
+  const seq = (await call(c, 'create_sequence', { workspace_id: pid, name: 'Nudges', steps: [{ message: 'Hi, open late on Fridays?', delay_days: 0 }] })).data;
+  assert.ok((await call(c, 'list_sequences', { workspace_id: pid })).data.some(s => s.id === seq.id));
+  assert.equal((await call(c, 'enroll_in_sequence', { workspace_id: pid, sequence_id: seq.id, contact_ids: [lead] })).error, true, 'needs user_confirmed');
+  assert.equal(typeof (await call(c, 'daily_brief', { workspace_id: pid })).data.replies, 'number');
+  const top = (await call(c, 'list_contacts', { workspace_id: pid, sort_by: 'score', limit: 5 })).data.items[0];
+  assert.equal(typeof top.score, 'number');
+  assert.ok(Array.isArray(top.score_reasons));
+  await c.close();
+});
+
+test('mcp: a read-only token can look but not change or send', async () => {
+  const ro = (await root.post('/tokens', { name: 'Read only', scope: 'read' })).body;
+  assert.equal(ro.scope, 'read');
+  const c = await mcp(ro.token, { inUrl: false });
+  const names = (await c.listTools()).tools.map(t => t.name);
+  assert.ok(names.includes('list_contacts') && names.includes('preview_broadcast'));
+  assert.ok(!names.includes('send_broadcast') && !names.includes('update_contact') && !names.includes('enroll_in_sequence'));
+  assert.equal((await call(c, 'api_request', { method: 'POST', path: '/tasks', workspace_id: pid, body: { title: 'x' } })).error, true);
+  const direct = await fetch(`${srv.base}/contacts`, { method: 'POST', headers: { Authorization: `Bearer ${ro.token}`, 'X-Project-Id': pid, 'Content-Type': 'application/json' }, body: '{"name":"x"}' });
+  assert.equal(direct.status, 403);
+  await c.close();
+});
+
+test('mcp: follow-up queue, drafts, assets and reports', async () => {
+  const W = root.as(pid);
+  const lead = (await W.post('/contacts', { name: 'Follow me', phone: '966500000077' })).body;
+  const c = await mcp(token);
+  const names = (await c.listTools()).tools.map(t => t.name);
+  for (const n of ['list_followups', 'get_followup', 'set_followup', 'save_followups', 'mark_followup_sent', 'send_followup', 'list_assets', 'log_asset', 'outreach_report']) assert.ok(names.includes(n), n);
+
+  const set = await call(c, 'set_followup', { workspace_id: pid, contact_id: lead.id, followup_message: 'Did the demo help?', next_followup_at: new Date(Date.now() - 60000).toISOString(), temperature: 'warm', segment: 'print_shop' });
+  assert.equal(set.error, false, JSON.stringify(set.data));
+  assert.equal(set.data.followup_message, 'Did the demo help?');
+  assert.equal(set.data.temperature, 'warm');
+  const q = await call(c, 'list_followups', { workspace_id: pid });
+  const row = q.data.items.find(i => i.id === lead.id);
+  assert.equal(row.followup_message, 'Did the demo help?');
+  assert.equal(row.reason, 'due');
+
+  const asset = (await W.post('/assets', { name: 'Demo video', url: 'https://video.example.com/1', kind: 'video' })).body;
+  assert.equal((await call(c, 'list_assets', { workspace_id: pid })).data[0].name, 'Demo video');
+  assert.equal((await call(c, 'log_asset', { workspace_id: pid, contact_id: lead.id, asset_id: asset.id })).error, false);
+  const got = await call(c, 'get_followup', { workspace_id: pid, contact_id: lead.id });
+  assert.equal(got.data.assets_sent[0].name, 'Demo video');
+  assert.equal(got.data.segment, 'print_shop');
+
+  const bulk = await call(c, 'save_followups', { workspace_id: pid, followups: [{ contact_id: lead.id, followup_message: 'v2' }, { contact_id: 'lead_nope', followup_message: 'x' }] });
+  assert.equal(bulk.data.saved, 1);
+  assert.equal(bulk.data.failed.length, 1);
+  const marked = await call(c, 'mark_followup_sent', { workspace_id: pid, contact_id: lead.id });
+  assert.equal(marked.data.followups_sent, 1);
+  assert.equal(marked.data.followup_message, '');
+  assert.equal((await call(c, 'send_followup', { workspace_id: pid, contact_id: lead.id, text: 'x' })).error, true, 'user_confirmed is required');
+  const rep = await call(c, 'outreach_report', { workspace_id: pid, by: 'country' });
+  assert.ok(rep.data.funnel.rows.some(r => r.key === 'Saudi Arabia'));
+  await c.close();
+
+  const ro = (await root.post('/tokens', { name: 'RO follow-ups', scope: 'read' })).body;
+  const r = await mcp(ro.token);
+  const roNames = (await r.listTools()).tools.map(t => t.name);
+  assert.ok(roNames.includes('list_followups') && roNames.includes('get_followup'));
+  assert.ok(!roNames.includes('set_followup') && !roNames.includes('send_followup') && !roNames.includes('log_asset'));
+  await r.close();
+});
+
+test('mcp: meetings from start to notes on the contact', async () => {
+  const W = root.as(pid);
+  const lead = (await W.post('/contacts', { name: 'Meeting target', phone: '966500000088' })).body;
+  const c = await mcp(token);
+  const m = await call(c, 'create_meeting', { workspace_id: pid, contact_id: lead.id, title: 'Call' });
+  assert.equal(m.error, false, JSON.stringify(m.data));
+  assert.equal(m.data.contact_id, lead.id);
+  const add = await call(c, 'add_meeting_segments', { workspace_id: pid, meeting_id: m.data.id, segments: [{ speaker: 'them', text: 'We want the portal next month, 100 SAR is fine', ts: Date.now() }] });
+  assert.equal(add.data.added, 1);
+  const got = await call(c, 'get_meeting', { workspace_id: pid, meeting_id: m.data.id });
+  assert.match(got.data.transcript, /100 SAR/);
+  assert.equal((await call(c, 'summarize_meeting', { workspace_id: pid, meeting_id: m.data.id })).error, true, 'no AI set up in tests');
+  const saved = await call(c, 'save_meeting_notes', { workspace_id: pid, meeting_id: m.data.id, summary: 'They want the portal next month.', key_points: [], decisions: ['Start next month'],
+    prices_or_offers: ['100 SAR'], action_items: [{ task: 'Send the contract', owner: 'us', due_in_days: 1 }], next_step: 'Send the contract', followup_message: 'Thanks! Contract coming tomorrow.', temperature: 'hot' });
+  assert.equal(saved.data.applied_to_contact, true);
+  assert.equal((await call(c, 'list_meetings', { workspace_id: pid, contact_id: lead.id })).data[0].has_notes, true);
+  assert.equal((await W.get(`/contacts/${lead.id}`)).body.next_step, 'Send the contract');
   await c.close();
 });

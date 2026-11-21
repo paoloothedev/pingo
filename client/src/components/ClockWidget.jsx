@@ -38,7 +38,7 @@ export default function ClockWidget({ timezone }) {
       <div className="w-px h-4 bg-zinc-700" />
       <span className="text-[11px] text-zinc-400">{date}</span>
       <div className="w-px h-4 bg-zinc-700" />
-      <a href="https://github.com/paoloothedev/leaddesk" target="_blank" rel="noopener"
+      <a href="https://github.com/paoloothedev/pingo" target="_blank" rel="noopener"
         className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors">
         <GithubLogo size={13} /> Star
       </a>

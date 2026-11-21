@@ -8,7 +8,7 @@ import path from 'path';
 import { normalizeMessageContent, getContentType } from '@whiskeysockets/baileys';
 import { getDB } from '../db.js';
 import { onWaEvent, downloadMedia, sendChatText, isOnWhatsApp, getStatus, MEDIA_ROOT } from '../whatsapp.js';
-import { contactCheck, gate, replyGate, recordSent, addHealthEvent, digits, _onIncoming } from './waGuard.js';
+import { contactCheck, gate, replyGate, recordSent, addHealthEvent, digits, _onIncoming, contactWroteRecently, restrictNumber } from './waGuard.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
@@ -137,6 +137,14 @@ export function notifyChange(projectId, chatId) {
   for (const fn of changeListeners) { try { fn(projectId, chatId); } catch {} }
 }
 
+// Called after every message is recorded, both ways: { projectId, chatId, leadId, direction, at, upsert, text, source }.
+// lib/followups.js keeps the contact's last_inbound_at / last_outbound_at and stage in step with it.
+const recordedHooks = [];
+export function onMessageRecorded(fn) { recordedHooks.push(fn); }
+function emitRecorded(e) {
+  for (const fn of recordedHooks) { try { fn(e); } catch (err) { console.error('[wa-inbox] recorded hook', err.message); } }
+}
+
 // ── Recording ───────────────────────────────────────────────────
 
 // A message seen on the socket. Returns { inserted, chatId, messageId, parsed } or null if there's nothing to record.
@@ -164,7 +172,7 @@ export function recordFromSocket({ projectId, msg, phone, lid, upsert, senderPho
   const hasMedia = !!MEDIA_TYPES[parsed.type];
   const id = newId('wam');
 
-  return db.transaction(() => {
+  const result = db.transaction(() => {
     const chat = chatFor(projectId, { phone, lid, jid: msg.key?.remoteJid }, now);
     const r = db.prepare(`INSERT OR IGNORE INTO wa_inbox_messages (id, project_id, chat_id, wa_msg_id, direction, source, type, text, sender_phone, status, media_state, media_mime, media_name, media_size, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, projectId, chat.id, waId, direction, direction === 'out' ? 'phone' : 'contact',
@@ -175,8 +183,10 @@ export function recordFromSocket({ projectId, msg, phone, lid, upsert, senderPho
       unreadDelta: direction === 'in' && !isHistory ? 1 : 0,
       name: direction === 'in' && msg.pushName ? String(msg.pushName).slice(0, 200) : null,
     });
-    return { inserted: true, chatId: chat.id, messageId: id, parsed, direction, at };
+    return { inserted: true, chatId: chat.id, leadId: db.prepare('SELECT lead_id FROM wa_inbox_chats WHERE id = ?').get(chat.id)?.lead_id || null, messageId: id, parsed, direction, at };
   })();
+  if (result.inserted) emitRecorded({ projectId, chatId: result.chatId, leadId: result.leadId, direction, at, upsert, text: parsed.text, source: direction === 'out' ? 'phone' : 'contact' });
+  return result;
 }
 
 const MEDIA_TYPES = { image: 1, video: 1, audio: 1, document: 1, sticker: 1 };
@@ -200,6 +210,8 @@ export function recordOutbound({ projectId, chatId, phone, leadId, waMsgId, text
       return chat.id;
     })();
     notifyChange(projectId, result);
+    const linked = leadId || db.prepare('SELECT lead_id FROM wa_inbox_chats WHERE id = ?').get(result)?.lead_id || null;
+    emitRecorded({ projectId, chatId: result, leadId: linked, direction: 'out', at: now, upsert: 'notify', text, source });
     return result;
   } catch (err) {
     console.error('[wa-inbox] record failed:', err.message);
@@ -226,6 +238,10 @@ async function saveMedia(projectId, messageId, chatId, msg, parsed) {
   notifyChange(projectId, chatId);
 }
 
+// Called for each new incoming message (not old history): { projectId, chatId, messageId, text }. Used by the AI.
+const incomingHooks = [];
+export function onIncomingMessage(fn) { incomingHooks.push(fn); }
+
 function onEvent(e) {
   try {
     if (e.type === 'message') {
@@ -235,9 +251,12 @@ function onEvent(e) {
         if (e.upsert !== 'history' && Date.now() - r.at < 7 * DAY) saveMedia(e.projectId, r.messageId, r.chatId, e.msg, r.parsed);
         else getDB().prepare("UPDATE wa_inbox_messages SET media_state = 'unavailable' WHERE id = ?").run(r.messageId);
       }
-      // Replies that arrived while LeadDesk was offline come as 'append': they still count as replies and opt-outs
+      // Replies that arrived while Pingo was offline come as 'append': they still count as replies and opt-outs
       if (r.inserted && r.direction === 'in' && e.upsert === 'append' && e.phone && Date.now() - r.at < 3 * DAY) _onIncoming(e.projectId, e.phone, r.parsed.text);
       if (e.upsert !== 'history') notifyChange(e.projectId, r.chatId);
+      if (r.inserted && r.direction === 'in' && e.upsert !== 'history' && Date.now() - r.at < 3 * DAY) {
+        for (const fn of incomingHooks) { try { fn({ projectId: e.projectId, chatId: r.chatId, messageId: r.messageId, text: r.parsed.text }); } catch (err) { console.error('[wa-inbox] hook', err.message); } }
+      }
     } else if (e.type === 'ack' && e.id) {
       const db = getDB();
       const row = db.prepare('SELECT id, chat_id FROM wa_inbox_messages WHERE project_id = ? AND wa_msg_id = ?').get(e.projectId, e.id);
@@ -262,7 +281,7 @@ export function initWaInbox() {
 let transport = { send: sendChatText, exists: isOnWhatsApp, ready: (projectId) => getStatus(projectId).ready };
 
 // Sends text in a chat and records who sent it. Throws InboxError with the reason when the rules say no.
-export async function sendInChat({ projectId, chatId, text, accountId, now = Date.now() }) {
+export async function sendInChat({ projectId, chatId, text, accountId, source = 'inbox', now = Date.now() }) {
   const db = getDB();
   const body = String(text || '').trim();
   if (!body) throw new InboxError(400, 'Write a message first');
@@ -274,13 +293,17 @@ export async function sendInChat({ projectId, chatId, text, accountId, now = Dat
   if (lead?.do_not_contact) throw new InboxError(409, 'This contact opted out. To message them again, clear "Do not contact" on their contact page.', 'dnc');
 
   const stats = db.prepare(`SELECT SUM(direction = 'in') AS incoming, COUNT(*) AS total FROM wa_inbox_messages WHERE chat_id = ?`).get(chat.id);
-  const isReply = stats.incoming > 0;
   const address = chat.phone || chat.lid;
+  // A reply when this chat has messages from them, or they wrote recently in any chat (WhatsApp may split one person
+  // across a phone chat and a LID chat): answering is never an unsolicited touch.
+  const isReply = stats.incoming > 0 || contactWroteRecently(projectId, { phone: chat.phone, leadId: chat.lead_id, now });
   let newChat = false;
+  let delayMs = 0;
 
   if (isReply) {
-    const g = replyGate(projectId, now);
+    const g = replyGate(projectId, { phone: chat.phone, leadId: chat.lead_id, now });
     if (!g.ok) throw new InboxError(409, g.reason, 'limit');
+    delayMs = g.delayMs || 0;
   } else {
     const cc = contactCheck(projectId, { leadId: chat.lead_id, phone: address, now });
     if (!cc.ok) throw new InboxError(409, cc.reason, cc.code || 'limit');
@@ -292,16 +315,19 @@ export async function sendInChat({ projectId, chatId, text, accountId, now = Dat
   if (!transport.ready(projectId)) throw new InboxError(409, 'WhatsApp is not connected. Connect it in Settings → WhatsApp.', 'offline');
   if (!isReply && chat.phone && !(await transport.exists(projectId, chat.phone))) throw new InboxError(409, 'This number is not on WhatsApp', 'not_on_whatsapp');
 
+  // Restricted or paused number: answer like a person would, not instantly
+  if (delayMs) await new Promise(r => setTimeout(r, delayMs));
   let sent;
   try {
     sent = await transport.send(projectId, chat.phone ? `${chat.phone}@s.whatsapp.net` : chat.jid, body);
   } catch (err) {
-    if (!err.message.startsWith('Account restricted')) addHealthEvent(projectId, 'send_failed', `${address}: ${err.message}`);
+    if (err.message.startsWith('Account restricted')) restrictNumber(projectId, err.message);
+    else addHealthEvent(projectId, 'send_failed', `${address}: ${err.message}`);
     throw new InboxError(502, `Could not send: ${err.message}`, 'send_failed');
   }
   const waMsgId = sent?.key?.id;
   recordSent({ projectId, phone: address, leadId: chat.lead_id, waMsgId, text: body, newChat, now: Date.now() });
-  recordOutbound({ projectId, chatId: chat.id, leadId: chat.lead_id, waMsgId, text: body, source: 'inbox', accountId, senderPhone: getStatus(projectId).phone });
+  recordOutbound({ projectId, chatId: chat.id, leadId: chat.lead_id, waMsgId, text: body, source, accountId, senderPhone: getStatus(projectId).phone });
   return db.prepare('SELECT * FROM wa_inbox_messages WHERE chat_id = ? ORDER BY at DESC, rowid DESC LIMIT 1').get(chat.id);
 }
 

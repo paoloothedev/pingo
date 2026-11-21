@@ -3,34 +3,38 @@ import { requirePermission } from './auth.js';
 import { getDB, logAudit } from '../db.js';
 import { ownedIds, isOwned } from '../lib/scope.js';
 import { listJobs } from './jobs.js';
+import { SCORED_LEADS_SQL, qualityFields } from '../lib/leadQuality.js';
 
 const router = Router();
 
-// Who can be pulled into a campaign: reachable contacts that haven't opted out and aren't marked as a bad target.
-// Ordinary tags (industry, priority…) don't exclude anyone.
-const REACHABLE = `l.project_id = ? AND l.status = 'active' AND l.phone_valid = 1 AND l.do_not_contact = 0
-  AND l.id NOT IN (SELECT lt.lead_id FROM lead_tags lt INNER JOIN tags t ON t.id = lt.tag_id WHERE t.project_id = l.project_id AND t.name IN ('Not WhatsApp', 'MaybeClosed'))`;
+// Who can be pulled into a campaign: reachable contacts that haven't opted out, aren't known to be off WhatsApp and
+// aren't flagged as maybe closed. Ordinary tags (industry, priority…) don't exclude anyone. Runs over SCORED_LEADS_SQL.
+const REACHABLE = ` AND status = 'active' AND phone_valid = 1 AND do_not_contact = 0 AND COALESCE(wa_status, '') != 'no' AND maybe_closed = 0`;
 
-// Contacts to pull into a campaign, by count and optional filters; verified only unless told otherwise.
-function pickLeads(projectId, { count, verifiedOnly = true, tagId, stageId, category, force }, campaignId) {
+// Contacts to pull into a campaign: the best `count` by lead score, optionally filtered. readyOnly (default) keeps it to
+// contacts never messaged before; minScore drops weak ones.
+function pickLeads(projectId, { count, readyOnly = true, minScore, tagId, stageId, category, force }, campaignId) {
   if (tagId && !isOwned('tags', projectId, tagId)) return { error: 'Tag not found' };
   if (stageId && !isOwned('stages', projectId, stageId)) return { error: 'Stage not found' };
   const args = [projectId];
-  let sql = `SELECT l.id FROM leads l WHERE ${REACHABLE}`;
-  if (force && campaignId) { sql += ' AND l.id NOT IN (SELECT lead_id FROM campaign_leads WHERE campaign_id = ?)'; args.push(campaignId); }
-  else sql += ' AND l.id NOT IN (SELECT lead_id FROM campaign_leads)';
-  if (verifiedOnly) sql += ' AND l.verified = 1';
-  if (tagId) { sql += ' AND l.id IN (SELECT lead_id FROM lead_tags WHERE tag_id = ?)'; args.push(tagId); }
-  if (stageId) { sql += ' AND l.stage_id = ?'; args.push(stageId); }
-  if (category) { sql += ' AND l.category = ?'; args.push(category); }
-  return { ids: getDB().prepare(sql + ' ORDER BY l.created_at ASC LIMIT ?').all(...args, parseInt(count) || 100).map(r => r.id) };
+  let sql = `SELECT id FROM (${SCORED_LEADS_SQL}${REACHABLE})`;
+  sql += ' WHERE 1 = 1';
+  if (force && campaignId) { sql += ' AND id NOT IN (SELECT lead_id FROM campaign_leads WHERE campaign_id = ?)'; args.push(campaignId); }
+  else sql += ' AND id NOT IN (SELECT lead_id FROM campaign_leads)';
+  if (readyOnly) sql += ' AND ready = 1';
+  if (parseInt(minScore) > 0) { sql += ' AND score >= ?'; args.push(parseInt(minScore)); }
+  if (tagId) { sql += ' AND id IN (SELECT lead_id FROM lead_tags WHERE tag_id = ?)'; args.push(tagId); }
+  if (stageId) { sql += ' AND stage_id = ?'; args.push(stageId); }
+  if (category) { sql += ' AND category = ?'; args.push(category); }
+  return { ids: getDB().prepare(sql + ' ORDER BY score DESC, created_at ASC LIMIT ?').all(...args, parseInt(count) || 100).map(r => r.id) };
 }
 
 function leadsOf(campaignId) {
   const db = getDB();
   const getLeadTags = db.prepare('SELECT t.id, t.name, t.color FROM tags t INNER JOIN lead_tags lt ON lt.tag_id = t.id WHERE lt.lead_id = ?');
-  return db.prepare('SELECT l.* FROM leads l INNER JOIN campaign_leads cl ON cl.lead_id = l.id WHERE cl.campaign_id = ?').all(campaignId)
-    .map(l => ({ ...l, verified: !!l.verified, phone_valid: !!l.phone_valid, do_not_contact: !!l.do_not_contact, tags: getLeadTags.all(l.id) }));
+  const projectId = db.prepare('SELECT project_id FROM campaigns WHERE id = ?').get(campaignId)?.project_id;
+  return db.prepare(`${SCORED_LEADS_SQL} AND id IN (SELECT lead_id FROM campaign_leads WHERE campaign_id = ?) ORDER BY score DESC`).all(projectId, campaignId)
+    .map(({ verified, ...l }) => ({ ...l, ...qualityFields(l), phone_valid: !!l.phone_valid, do_not_contact: !!l.do_not_contact, tags: getLeadTags.all(l.id) }));
 }
 
 // Latest outreach per contact across this campaign's broadcasts.
@@ -58,8 +62,7 @@ function summarize(outreach) {
 router.get('/', requirePermission('campaigns.view'), (req, res) => {
   const db = getDB();
   const projectId = req.project.id;
-  const counts = db.prepare(`SELECT COUNT(*) AS lead_count, COALESCE(SUM(l.verified), 0) AS verified_count FROM campaign_leads cl
-    INNER JOIN leads l ON l.id = cl.lead_id WHERE cl.campaign_id = ?`);
+  const counts = db.prepare('SELECT COUNT(*) AS lead_count FROM campaign_leads WHERE campaign_id = ?');
   const jobCount = db.prepare('SELECT COUNT(*) AS n FROM broadcast_jobs WHERE project_id = ? AND campaign_id = ?');
   res.json(db.prepare('SELECT * FROM campaigns WHERE project_id = ? ORDER BY created_at DESC').all(projectId).map(c => ({
     ...c, ...counts.get(c.id), broadcast_count: jobCount.get(projectId, c.id).n, ...summarize(outreachByLead(projectId, c.id)),
@@ -97,7 +100,7 @@ router.get('/:id', requirePermission('campaigns.view'), (req, res) => {
   const outreach = outreachByLead(projectId, campaign.id);
   const leads = leadsOf(campaign.id).map(l => ({ ...l, outreach: outreach.get(l.id) || null }));
   res.json({
-    ...campaign, leads, lead_count: leads.length, verified_count: leads.filter(l => l.verified).length,
+    ...campaign, leads, lead_count: leads.length, ready_count: leads.filter(l => l.ready).length,
     ...summarize(outreach), broadcasts: listJobs(projectId, campaign.id),
   });
 });
@@ -168,13 +171,12 @@ router.get('/:id/eligible', requirePermission('campaigns.view'), (req, res) => {
   const { force } = req.query;
   if (!isOwned('campaigns', projectId, req.params.id)) return res.status(404).json({ error: 'Campaign not found' });
 
-  const normal = db.prepare(`SELECT l.id, l.name, l.phone FROM leads l WHERE ${REACHABLE} AND l.verified = 1
-    AND l.id NOT IN (SELECT lead_id FROM campaign_leads) ORDER BY l.created_at ASC`).all(projectId);
+  const normal = db.prepare(`SELECT id, name, phone, score, ready FROM (${SCORED_LEADS_SQL}${REACHABLE})
+    WHERE id NOT IN (SELECT lead_id FROM campaign_leads) ORDER BY ready DESC, score DESC`).all(projectId);
 
-  const usedElsewhere = force ? db.prepare(`SELECT DISTINCT l.id, l.name, l.phone FROM leads l
-    INNER JOIN campaign_leads cl ON cl.lead_id = l.id
-    WHERE ${REACHABLE} AND l.verified = 1 AND l.id NOT IN (SELECT lead_id FROM campaign_leads WHERE campaign_id = ?)
-    ORDER BY l.created_at ASC`).all(projectId, req.params.id) : [];
+  const usedElsewhere = force ? db.prepare(`SELECT id, name, phone, score, ready FROM (${SCORED_LEADS_SQL}${REACHABLE})
+    WHERE id IN (SELECT lead_id FROM campaign_leads) AND id NOT IN (SELECT lead_id FROM campaign_leads WHERE campaign_id = ?)
+    ORDER BY score DESC`).all(projectId, req.params.id) : [];
 
   res.json({ normal, usedElsewhere });
 });

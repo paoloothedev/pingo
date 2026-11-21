@@ -47,7 +47,7 @@ export default function SetupWizard({ onDone }) {
       <div className="w-full max-w-md">
         <div className="flex items-center gap-2.5 mb-6">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.2)]" />
-          <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight">Set up LeadDesk</span>
+          <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight">Set up Pingo</span>
         </div>
         <div className="flex gap-1.5 mb-5">
           {STEPS.map((s, i) => <div key={s} className={`h-1 flex-1 rounded-full ${i <= step ? 'bg-emerald-500' : 'bg-zinc-200 dark:bg-zinc-800'}`} />)}
@@ -97,7 +97,7 @@ export default function SetupWizard({ onDone }) {
             <div className="space-y-4">
               <div className="flex items-start gap-2 rounded-lg border border-amber-300/60 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-900/20 p-3 text-xs text-amber-800 dark:text-amber-300">
                 <Warning size={16} weight="fill" className="shrink-0 mt-0.5" />
-                <span>WhatsApp sending uses an unofficial client, which is against WhatsApp's terms. LeadDesk paces messages to lower the risk, but a number can still get banned. Use one you can afford to lose, and only message people you have a good reason to contact.</span>
+                <span>WhatsApp sending uses an unofficial client, which is against WhatsApp's terms. Pingo paces messages to lower the risk, but a number can still get banned. Use one you can afford to lose, and only message people you have a good reason to contact.</span>
               </div>
               <label className="flex items-start gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                 <input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} className="accent-emerald-500 mt-0.5" />

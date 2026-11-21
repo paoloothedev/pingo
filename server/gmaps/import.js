@@ -2,6 +2,7 @@
 import crypto from 'crypto';
 import { getDB, logAudit } from '../db.js';
 import { checkPhones, getStatus } from '../whatsapp.js';
+import { applyWaResults, toRating, toCount } from '../lib/waCheck.js';
 
 export async function importJobResults(job, { skipDupes = true, selectedIndices, checkWhatsApp = false, userId = null } = {}) {
   const db = getDB();
@@ -23,7 +24,7 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
   let added = 0, skipped = 0;
   const now = Date.now();
 
-  const insertLead = db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, email, facebook, instagram, tiktok, link, location, notes, status, verified, stage_id, created_at, dead_at, project_id, source, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gmaps', ?)`);
+  const insertLead = db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, email, facebook, instagram, tiktok, link, location, notes, status, verified, stage_id, created_at, dead_at, project_id, source, category, rating, review_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gmaps', ?, ?, ?)`);
   const insertStageHistory = db.prepare('INSERT INTO stage_history (lead_id, stage_id, at) VALUES (?, ?, ?)');
 
   const insertTag = db.prepare('INSERT OR IGNORE INTO lead_tags (lead_id, tag_id) VALUES (?, ?)');
@@ -79,7 +80,8 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
         leadId, name, phone, phoneValid ? 1 : 0, email || '',
         facebook, instagram, tiktok, otherLink,
         location, notes, leadStatus, 0, defaultStage, now,
-        leadStatus === 'dead' ? now : null, projectId, r.category ? String(r.category).slice(0, 120) : null
+        leadStatus === 'dead' ? now : null, projectId, r.category ? String(r.category).slice(0, 120) : null,
+        toRating(r.review_rating), toCount(r.review_count)
       );
       insertStageHistory.run(leadId, defaultStage, now);
       const social = /facebook|instagram|tiktok/i.test(website);
@@ -108,21 +110,7 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
       const toCheck = results.filter(r => r.phone).map(r => normalizePhone(r.phone || '', countryCode)).filter(Boolean);
       if (toCheck.length > 0 && getStatus(projectId).ready) {
         waResults = await checkPhones(projectId, toCheck);
-        let notWATag = db.prepare('SELECT id FROM tags WHERE name = ? AND project_id = ?').get('Not WhatsApp', projectId);
-        if (!notWATag) {
-          const tagId = 'tag_' + Math.random().toString(36).slice(2, 10);
-          db.prepare('INSERT INTO tags (id, name, color, created_at, project_id) VALUES (?, ?, ?, ?, ?)').run(tagId, 'Not WhatsApp', '#a13a3a', Date.now(), projectId);
-          notWATag = { id: tagId };
-        }
-        const activeLeads = db.prepare("SELECT id, phone FROM leads WHERE status = 'active' AND project_id = ?").all(projectId);
-        for (const r of waResults) {
-          if (!r.exists) {
-            const match = activeLeads.find(l => l.phone.replace(/\D/g, '') === r.phone);
-            if (match) {
-              db.prepare('INSERT OR IGNORE INTO lead_tags (lead_id, tag_id) VALUES (?, ?)').run(match.id, notWATag.id);
-            }
-          }
-        }
+        applyWaResults(projectId, waResults);
       }
     } catch (err) {
       console.error('[gmaps] WhatsApp check failed:', err.message);

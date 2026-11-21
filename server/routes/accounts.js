@@ -122,7 +122,7 @@ router.put('/:id', requirePermission('accounts.manage'), (req, res) => {
 
   if (password) {
     const hash = bcrypt.hashSync(password, 10);
-    db.prepare('UPDATE accounts SET password_hash = ? WHERE id = ?').run(hash, id);
+    db.prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hash, id);
   }
 
   if (display_name !== undefined) {
@@ -170,8 +170,10 @@ router.post('/:id/change-password', (req, res) => {
     return res.status(403).json({ error: 'Permission denied' });
   }
 
+  if (target.username === 'admin' && password === 'admin') return res.status(400).json({ error: 'Pick a password other than the default one' });
   const hash = bcrypt.hashSync(password, 10);
-  db.prepare('UPDATE accounts SET password_hash = ? WHERE id = ?').run(hash, id);
+  db.prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hash, id);
+  logAudit('password_changed', 'account', id, target.username, { by: req.user.id });
   res.json({ ok: true });
 });
 

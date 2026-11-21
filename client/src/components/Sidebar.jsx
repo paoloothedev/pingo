@@ -1,20 +1,20 @@
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import {
-  ChartLine, Users, Skull, Megaphone, GearSix, Upload,
-  SidebarSimple, SunDim, MoonStars, DotsThree, SignOut, UserCircle, EnvelopeSimple, MagnifyingGlass, GithubLogo, SquaresFour, Handshake, Buildings, Compass, ChatCircleText, PaperclipHorizontal } from '@phosphor-icons/react'
+  ChartLine, Users, Megaphone, GearSix, Upload,
+  SidebarSimple, SunDim, MoonStars, DotsThree, SignOut, UserCircle, EnvelopeSimple, MagnifyingGlass, GithubLogo, SquaresFour, Handshake, Buildings, Compass, ChatCircleText, CheckSquare, ArrowsClockwise } from '@phosphor-icons/react'
 import { can } from '../permissions'
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: ChartLine, perms: ['dashboard.view', 'leads.view'] },
   { id: 'inbox', label: 'Inbox', icon: ChatCircleText, perms: ['whatsapp.view'] },
+  { id: 'followups', label: 'Follow-ups', icon: ArrowsClockwise, perms: ['leads.view'] },
+  { id: 'tasks', label: 'Tasks', icon: CheckSquare, perms: ['leads.view', 'deals.view'] },
   { id: 'leads', label: 'Contacts', icon: Users, perms: ['leads.view'] },
   { id: 'companies', label: 'Companies', icon: Buildings, perms: ['leads.view'] },
   { id: 'deals', label: 'Deals', icon: Handshake, perms: ['deals.view'] },
   { id: 'scraper', label: 'Maps Scraper', icon: MagnifyingGlass, perms: ['leads.import'] },
   { id: 'campaigns', label: 'Campaigns', icon: Megaphone, perms: ['campaigns.view'] },
-  { id: 'dead', label: 'Dead List', icon: Skull, perms: ['leads.view'] },
-  { id: 'files', label: 'Files', icon: PaperclipHorizontal, perms: ['leads.view'] },
   { id: 'settings', label: 'Settings', icon: GearSix, perms: [] },
   { id: 'import', label: 'Import', icon: Upload, perms: ['leads.import'] },
 ]
@@ -32,7 +32,7 @@ const itemVariants = {
   visible: { opacity: 1, x: 0, transition: { type: 'spring', stiffness: 120, damping: 20 } }
 }
 
-export default function Sidebar({ view, goView, stats, darkMode, toggleDarkMode, sidebarCollapsed, toggleSidebar, mobileMenuOpen, closeMobileMenu, user, onLogout, project, openSearch, showCompanies, openTour, unreadChats = 0 }) {
+export default function Sidebar({ view, goView, stats, darkMode, toggleDarkMode, sidebarCollapsed, toggleSidebar, mobileMenuOpen, closeMobileMenu, user, onLogout, project, openSearch, showCompanies, openTour, unreadChats = 0, dueTasks = 0, dueFollowups = 0 }) {
   const navigate = useNavigate()
 
   const goProjects = () => {
@@ -83,7 +83,7 @@ export default function Sidebar({ view, goView, stats, darkMode, toggleDarkMode,
           ) : (
             <>
               <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,0.2)]" />
-              {!sidebarCollapsed && <span className="font-semibold text-sm text-zinc-100 tracking-tight">LeadDesk</span>}
+              {!sidebarCollapsed && <span className="font-semibold text-sm text-zinc-100 tracking-tight">Pingo</span>}
             </>
           )}
         </button>
@@ -125,6 +125,12 @@ export default function Sidebar({ view, goView, stats, darkMode, toggleDarkMode,
               >
                 <Icon size={18} weight={isActive ? 'fill' : 'regular'} className="shrink-0" />
                 {!sidebarCollapsed && <span className="truncate text-xs">{item.label}</span>}
+                {item.id === 'followups' && dueFollowups > 0 && (
+                  <span title="Due, overdue or waiting for your reply" className={`min-w-4 h-4 px-1 rounded-full bg-sky-500 text-white text-[10px] font-semibold flex items-center justify-center ${sidebarCollapsed ? 'absolute top-0.5 right-1.5' : 'ml-auto'}`}>{dueFollowups > 99 ? '99+' : dueFollowups}</span>
+                )}
+                {item.id === 'tasks' && dueTasks > 0 && (
+                  <span title="Overdue or due today" className={`min-w-4 h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-semibold flex items-center justify-center ${sidebarCollapsed ? 'absolute top-0.5 right-1.5' : 'ml-auto'}`}>{dueTasks > 99 ? '99+' : dueTasks}</span>
+                )}
                 {item.id === 'inbox' && unreadChats > 0 && (
                   <span className={`min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] font-semibold flex items-center justify-center ${sidebarCollapsed ? 'absolute top-0.5 right-1.5' : 'ml-auto'}`}>{unreadChats > 99 ? '99+' : unreadChats}</span>
                 )}
@@ -199,7 +205,7 @@ export default function Sidebar({ view, goView, stats, darkMode, toggleDarkMode,
         <div className={`px-2 pb-2 border-t border-zinc-800 pt-2 ${sidebarCollapsed ? 'hidden' : ''}`}>
           <div className="px-3 py-2 space-y-1.5">
             <div className="flex items-center gap-1.5">
-              <a href="https://github.com/paoloothedev/leaddesk" target="_blank" rel="noopener"
+              <a href="https://github.com/paoloothedev/pingo" target="_blank" rel="noopener"
                 className="text-[10px] text-zinc-500 hover:text-zinc-300 transition-colors flex items-center gap-1">
                 <GithubLogo size={11} /> v1.0.0
               </a>

@@ -9,19 +9,20 @@ const router = Router();
 
 router.get('/', (req, res) => {
   const db = getDB();
-  res.json(db.prepare('SELECT id, name, prefix, created_at, last_used_at FROM api_tokens WHERE account_id = ? ORDER BY created_at DESC').all(req.user.id));
+  res.json(db.prepare('SELECT id, name, prefix, scope, created_at, last_used_at FROM api_tokens WHERE account_id = ? ORDER BY created_at DESC').all(req.user.id));
 });
 
 router.post('/', (req, res) => {
   const db = getDB();
-  const name = String(req.body?.name || '').trim().slice(0, 100) || 'Claude';
+  const name = String(req.body?.name || '').trim().slice(0, 100) || 'AI assistant';
+  const scope = req.body?.scope === 'read' ? 'read' : 'full';
   const token = 'ldk_' + crypto.randomBytes(32).toString('hex');
   const id = crypto.randomUUID();
   const now = Date.now();
-  db.prepare('INSERT INTO api_tokens (id, account_id, name, token_hash, prefix, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(id, req.user.id, name, hashToken(token), token.slice(0, 10), now);
-  logAudit('create', 'api_token', id, name, { account: req.user.id });
-  res.status(201).json({ id, name, prefix: token.slice(0, 10), created_at: now, last_used_at: null, token });
+  db.prepare('INSERT INTO api_tokens (id, account_id, name, token_hash, prefix, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(id, req.user.id, name, hashToken(token), token.slice(0, 10), scope, now);
+  logAudit('create', 'api_token', id, name, { account: req.user.id, scope });
+  res.status(201).json({ id, name, prefix: token.slice(0, 10), scope, created_at: now, last_used_at: null, token });
 });
 
 router.delete('/:id', (req, res) => {

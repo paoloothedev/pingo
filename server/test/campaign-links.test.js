@@ -17,7 +17,7 @@ before(async () => {
   const tag = (await W.post('/tags', { name: 'Priority A', color: '#111111' })).body.id;
   for (const [i, name] of ['Bakery', 'Salon', 'Cafe'].entries()) {
     const c = (await W.post('/contacts', { name, phone: `2010000009${i}0`, tag_ids: [tag] })).body;
-    await W.put(`/contacts/${c.id}`, { verified: true, message: `Hi ${name}, do you take orders on WhatsApp?` });
+    await W.put(`/contacts/${c.id}`, { message: `Hi ${name}, do you take orders on WhatsApp?` });
     ids.push(c.id);
   }
 });
@@ -31,7 +31,7 @@ test('tagged contacts can join a campaign; opted-out and "Not WhatsApp" contacts
   await W.del(`/campaigns/${r.body.id}`);
   await W.put(`/contacts/${ids[2]}`, { do_not_contact: false });
   const unverified = (await W.post('/contacts', { name: 'New', phone: '201000000999' })).body.id;
-  const all = await W.post('/campaigns', { name: 'All', count: 10, verifiedOnly: false });
+  const all = await W.post('/campaigns', { name: 'All', count: 10, readyOnly: false });
   assert.ok(all.body.leads.some(l => l.id === unverified));
   await W.del(`/campaigns/${all.body.id}`);
   await W.del(`/contacts/${unverified}`);
@@ -94,7 +94,7 @@ test('migration 015 turns campaign names into ids and keeps the name', () => {
   db.close();
 });
 
-test('CORS only allows LeadDesk itself', async () => {
+test('CORS only allows Pingo itself', async () => {
   const origin = async (o) => (await fetch(`${srv.base}/auth/permissions`, { headers: { Origin: o } })).headers.get('access-control-allow-origin');
   assert.equal(await origin('https://evil.example'), null);
   assert.equal(await origin(new URL(srv.base).origin), new URL(srv.base).origin);
@@ -123,7 +123,7 @@ test('a campaign can start empty and be filled later by filters', async () => {
   assert.deepEqual(camp.body.leads, []);
   assert.equal((await W.get(`/campaigns/${camp.body.id}`)).body.lead_count, 0);
   await W.put(`/contacts/${ids[2]}`, { category: 'Cafe' });
-  const added = await W.post(`/campaigns/${camp.body.id}/leads`, { count: 10, category: 'Cafe', verifiedOnly: false });
+  const added = await W.post(`/campaigns/${camp.body.id}/leads`, { count: 10, category: 'Cafe', readyOnly: false });
   assert.equal(added.status, 200);
   assert.deepEqual(added.body.leads.map(l => l.id), [ids[2]]);
   assert.equal((await W.post(`/campaigns/${camp.body.id}/leads`, { count: 10, category: 'Nothing like this' })).status, 400);

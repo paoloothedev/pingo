@@ -14,7 +14,7 @@ import * as m008 from '../migrations/008-deals.js';
 const Database = createRequire(import.meta.url)('better-sqlite3');
 
 test('migration 008 seeds a pipeline, converts legacy clients to deals, grants deal perms', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-m008-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-m008-'));
   const db = new Database(path.join(tmp, 'm.db'));
   try {
     m001.up(db);

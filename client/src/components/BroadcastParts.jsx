@@ -19,7 +19,16 @@ export const fmtDateTime = (ts) => ts
   ? new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
   : '—'
 
-export const broadcastTitle = (j) => j.name || j.campaign_name || `Broadcast · ${new Date(j.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
+// Old broadcasts may have no name: fall back to the start of their first message, then the date
+function messagePreview(message) {
+  let first = message || ''
+  try { const parsed = JSON.parse(first); if (Array.isArray(parsed)) first = String(parsed[0] || '') } catch {}
+  if (/\{\{message\}\}/i.test(first)) return 'Personal messages'
+  const plain = first.replace(/\{\{[^}]*\}\}/g, '').replace(/\{([^{}]*)\}/g, (_, g) => g.split('|')[0]).replace(/\s+/g, ' ').replace(/\s+([,.!?،])/g, '$1').trim()
+  return plain.length > 48 ? plain.slice(0, 47).trimEnd() + '…' : plain
+}
+
+export const broadcastTitle = (j) => j.name || j.campaign_name || messagePreview(j.message) || `Broadcast · ${new Date(j.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
 
 export const isActiveBroadcast = (j) => ['running', 'paused', 'pending', 'scheduled'].includes(j.status)
 

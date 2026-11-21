@@ -18,8 +18,6 @@ before(async () => {
   a.tag = (await A.post('/tags', { name: 'A-tag' })).body.id;
   a.lead = (await A.post('/leads', { name: 'A lead', phone: '201000000001', stage_id: a.stage, verified: true })).body.id;
   a.campaign = (await A.post('/campaigns', { name: 'A camp', count: 0 })).body.id;
-  a.client = (await A.post('/clients', { name: 'A client' })).body.id;
-  a.email = (await A.post('/email-campaigns', { name: 'A email' })).body.id;
   a.template = (await A.post('/templates', { name: 'A tpl', content: 'hi' })).body.id;
   for (const [k, v] of Object.entries(a)) assert.ok(v, `setup failed for ${k}`);
   b = {};
@@ -31,7 +29,7 @@ let b;
 after(async () => { await srv?.stop(); });
 
 test('lists only show own workspace data', async () => {
-  for (const url of ['/leads', '/tags', '/campaigns', '/clients', '/email-campaigns', '/templates']) {
+  for (const url of ['/leads', '/tags', '/campaigns', '/templates']) {
     const r = await B.get(url);
     assert.equal(r.status, 200, url);
     assert.ok(!JSON.stringify(r.body).includes('A '), `${url} leaked A data`);
@@ -41,8 +39,6 @@ test('lists only show own workspace data', async () => {
 test('cannot read or modify another workspace record by id', async () => {
   assert.equal((await B.get(`/leads/${a.lead}`)).status, 404);
   assert.equal((await B.put(`/leads/${a.lead}`, { name: 'hacked' })).status, 404);
-  assert.equal((await B.get(`/clients/${a.client}`)).status, 404);
-  assert.equal((await B.put(`/clients/${a.client}`, { name: 'hacked' })).status, 404);
   assert.equal((await B.put(`/templates/${a.template}`, { name: 'hacked' })).status, 404);
   assert.equal((await B.put(`/tags/${a.tag}`, { name: 'hacked' })).status, 404);
   assert.equal((await A.get(`/leads/${a.lead}`)).body.name, 'A lead');
@@ -79,9 +75,6 @@ test('cannot pull another workspace lead into own campaign', async () => {
 });
 
 test('client activities and email campaign membership are scoped', async () => {
-  assert.equal((await B.post(`/clients/${a.client}/activity`, { action: 'note' })).status, 404);
-  assert.equal((await B.post(`/email-campaigns/${a.email}/leads/${b.lead}`)).status, 404);
-  assert.equal((await B.del(`/email-campaigns/${a.email}/leads/${a.lead}`)).status, 404);
 });
 
 test('broadcast jobs only accept own leads', async () => {
@@ -148,4 +141,67 @@ test('scheduled jobs cannot be moved or cancelled from another workspace', async
   assert.equal((await B.post(`/jobs/${job.id}/stop`)).status, 404);
   assert.equal((await A.get(`/jobs/${job.id}`)).body.scheduled_at, at);
   await A.post(`/jobs/${job.id}/stop`);
+});
+
+test('notes and tasks stay inside their workspace', async () => {
+  const note = (await A.post('/activities', { entity_type: 'contact', entity_id: a.lead, body: 'A private note' })).body;
+  const task = (await A.post('/tasks', { title: 'Call A', entity_type: 'contact', entity_id: a.lead })).body;
+  assert.ok(note.id && task.id);
+  assert.equal((await B.get(`/activities?entity_type=contact&entity_id=${a.lead}`)).status, 404);
+  assert.equal((await B.post('/activities', { entity_type: 'contact', entity_id: a.lead, body: 'x' })).status, 404);
+  assert.equal((await B.del(`/activities/${note.id}`)).status, 404);
+  assert.equal((await B.post('/tasks', { title: 'x', entity_type: 'contact', entity_id: a.lead })).status, 404);
+  assert.equal((await B.put(`/tasks/${task.id}`, { done: true })).status, 404);
+  assert.equal((await B.del(`/tasks/${task.id}`)).status, 404);
+  assert.ok(!(await B.get('/tasks')).body.some(t => t.id === task.id));
+});
+
+test('sequences stay inside their workspace', async () => {
+  const seq = (await A.post('/sequences', { name: 'A seq', steps: [{ message: 'Hi, open on Fridays?', delay_days: 0 }] })).body;
+  assert.ok(seq.id);
+  assert.equal((await B.get(`/sequences/${seq.id}`)).status, 404);
+  assert.equal((await B.put(`/sequences/${seq.id}`, { active: false })).status, 404);
+  assert.equal((await B.post(`/sequences/${seq.id}/enroll`, { lead_ids: [b.lead] })).status, 404);
+  assert.equal((await A.post(`/sequences/${seq.id}/enroll`, { lead_ids: [b.lead] })).status, 400, "another workspace's contact can't be enrolled");
+  assert.equal((await B.del(`/sequences/${seq.id}`)).status, 404);
+  assert.ok(!(await B.get('/sequences')).body.some(s => s.id === seq.id));
+});
+
+test('follow-ups, templates, assets, meetings and reports stay inside their workspace', async () => {
+  await A.put(`/contacts/${a.lead}`, { followup_message: 'A private follow-up', next_followup_at: Date.now() - 1000, temperature: 'hot', meeting_at: Date.now() + 86400000 });
+  const tpl = (await A.post('/followups/templates', { name: 'A follow-up', body: 'Hi {{name}}, any news?', segment: 'a-seg' })).body;
+  const asset = (await A.post('/assets', { name: 'A demo', url: 'https://example.com/a-demo' })).body;
+  assert.ok(tpl.id && asset.id);
+  const sent = (await A.post(`/followups/${a.lead}/assets`, { asset_id: asset.id })).body;
+  assert.ok(sent.id);
+
+  assert.ok((await A.get('/followups')).body.items.some(i => i.id === a.lead));
+  const bq = (await B.get('/followups')).body;
+  assert.ok(!bq.items.some(i => i.id === a.lead));
+  assert.equal(bq.counts.total, 0);
+  assert.ok(!JSON.stringify((await B.get('/followups/templates')).body).includes('A follow-up'));
+  assert.ok(!JSON.stringify((await B.get('/assets')).body).includes('A demo'));
+  assert.ok(!(await B.get('/followups/meetings')).body.some(m => m.id === a.lead));
+  assert.ok(!JSON.stringify((await B.get('/reports/funnel')).body).includes(a.lead));
+
+  for (const [method, url, body] of [
+    ['post', `/followups/${a.lead}/mark-sent`], ['post', `/followups/${a.lead}/snooze`, { days: 3 }], ['post', `/followups/${a.lead}/lost`],
+    ['post', `/followups/${a.lead}/send`, { text: 'x' }], ['post', `/followups/${a.lead}/template`], ['post', `/followups/${a.lead}/suggestion`, { accept: true }],
+    ['get', `/followups/${a.lead}/assets`], ['post', `/followups/${a.lead}/assets`, { name: 'x' }], ['del', `/followups/${a.lead}/assets/${sent.id}`],
+    ['post', `/followups/${a.lead}/email`, { subject: 'x', text: 'y' }],
+    ['put', `/followups/templates/${tpl.id}`, { name: 'hacked' }], ['del', `/followups/templates/${tpl.id}`],
+    ['put', `/assets/${asset.id}`, { name: 'hacked' }], ['del', `/assets/${asset.id}`], ['get', `/assets/${asset.id}/file`],
+  ]) {
+    assert.equal((await B[method](url, body)).status, 404, `${method} ${url}`);
+  }
+  // Another workspace's asset or template can't be attached to own contacts
+  assert.equal((await B.post(`/followups/${b.lead}/assets`, { asset_id: asset.id })).status, 404);
+  assert.equal((await B.put(`/contacts/${b.lead}`, { followup_template_id: tpl.id })).status, 400);
+  assert.equal((await B.post(`/followups/${b.lead}/template`, { template_id: tpl.id })).status, 404);
+
+  const after = (await A.get(`/contacts/${a.lead}`)).body;
+  assert.equal(after.followups_sent, 0);
+  assert.equal(after.followup_message, 'A private follow-up');
+  assert.equal(after.assets_sent.length, 1);
+  assert.equal((await A.get('/followups/templates')).body[0].name, 'A follow-up');
 });

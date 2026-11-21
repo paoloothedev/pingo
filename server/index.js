@@ -13,8 +13,6 @@ import jobsRouter, { resumeAllProjectJobs } from './routes/jobs.js';
 import settingsRouter from './routes/settings.js';
 import authRouter, { authMiddleware, requirePermission, getUserFromToken, getUserById, parseCookies } from './routes/auth.js';
 import accountsRouter from './routes/accounts.js';
-import clientsRouter from './routes/clients.js';
-import emailCampaignsRouter from './routes/emailCampaigns.js';
 import gmapsRouter from './routes/gmaps.js';
 import projectsRouter from './routes/projects.js';
 import companiesRouter from './routes/companies.js';
@@ -24,9 +22,22 @@ import customFieldsRouter from './routes/customFields.js';
 import { searchRouter, viewsRouter } from './routes/search.js';
 import apiTokensRouter from './routes/apiTokens.js';
 import mcpRouter from './mcp.js';
+import activitiesRouter from './routes/activities.js';
+import tasksRouter from './routes/tasks.js';
+import aiRouter from './routes/ai.js';
+import sequencesRouter from './routes/sequences.js';
+import followupsRouter from './routes/followups.js';
+import assetsRouter from './routes/assets.js';
+import reportsRouter from './routes/reports.js';
+import emailRouter from './routes/email.js';
+import meetingsRouter, { contactRouter as contactMeetingsRouter } from './routes/meetings.js';
+import { resetStuck as resetStuckMeetings } from './lib/meetings.js';
+import { initFollowups } from './lib/followups.js';
+import { startSequences } from './lib/sequences.js';
+import { initAiFeatures } from './lib/aiFeatures.js';
+import { SCORED_LEADS_SQL } from './lib/leadQuality.js';
 import setupRouter from './routes/setup.js';
 import inboxRouter from './routes/inbox.js';
-import filesRouter from './routes/files.js';
 import { initWaInbox, onInboxChange } from './lib/waInbox.js';
 import { initWaGuard, setAutoConnect, autoConnectProjects } from './lib/waGuard.js';
 import { resolveProject, canAccessProject } from './middleware/project.js';
@@ -51,10 +62,12 @@ process.on('SIGINT', shutdown);
 
 initWaGuard();
 initWaInbox();
+initAiFeatures();
+initFollowups();
 
 const app = express();
 const server = http.createServer(app);
-// Browsers may only call the API from LeadDesk's own origin, plus any listed in CORS_ORIGINS (comma separated).
+// Browsers may only call the API from Pingo's own origin, plus any listed in CORS_ORIGINS (comma separated).
 // A Vite dev server on localhost is allowed outside production.
 const CORS_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -95,8 +108,9 @@ app.use('/api', authMiddleware);
 
 // ── Project-scoped routers ──────────────────────────────────────
 app.use('/api/leads', resolveProject, leadsRouter);
-// Contacts are the same records as leads (see .agents/handoffs/PHASE-1-DESIGN.md)
+// Contacts are the same records as leads
 app.use('/api/contacts', resolveProject, leadsRouter);
+app.use('/api/contacts', resolveProject, contactMeetingsRouter);
 app.use('/api/companies', resolveProject, companiesRouter);
 app.use('/api/pipelines', resolveProject, pipelinesRouter);
 app.use('/api/deals', resolveProject, dealsRouter);
@@ -109,20 +123,33 @@ app.use('/api/tags', resolveProject, tagsRouter);
 app.use('/api/templates', resolveProject, templatesRouter);
 app.use('/api/jobs', resolveProject, jobsRouter);
 app.use('/api/settings', resolveProject, settingsRouter);
-app.use('/api/clients', resolveProject, clientsRouter);
-app.use('/api/email-campaigns', resolveProject, emailCampaignsRouter);
 app.use('/api/gmaps', resolveProject, gmapsRouter);
 app.use('/api/inbox', resolveProject, inboxRouter);
-app.use('/api/files', resolveProject, filesRouter);
+app.use('/api/activities', resolveProject, activitiesRouter);
+app.use('/api/tasks', resolveProject, tasksRouter);
+app.use('/api/ai', resolveProject, aiRouter);
+app.use('/api/sequences', resolveProject, sequencesRouter);
+app.use('/api/followups', resolveProject, followupsRouter);
+app.use('/api/assets', resolveProject, assetsRouter);
+app.use('/api/reports', resolveProject, reportsRouter);
+app.use('/api/email', resolveProject, emailRouter);
+app.use('/api/meetings', resolveProject, meetingsRouter);
 
 // ── Project-scoped inline routes ────────────────────────────────
 app.get('/api/stats', resolveProject, requirePermission('dashboard.view', 'leads.view'), (req, res) => {
   const db = getDB();
   const pid = req.project.id;
 
-  const total = db.prepare("SELECT COUNT(*) as c FROM leads WHERE project_id = ? AND status = 'active'").get(pid).c;
-  const verified = db.prepare('SELECT COUNT(*) as c FROM leads WHERE project_id = ? AND status = ? AND verified = ?').get(pid, 'active', 1).c;
-  const unverified = total - verified;
+  const q = db.prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(ready), 0) AS ready,
+    COALESCE(SUM(CASE WHEN wa_status IS NULL AND phone_valid = 1 THEN 1 ELSE 0 END), 0) AS waUnchecked,
+    COALESCE(SUM(CASE WHEN wa_status = 'no' THEN 1 ELSE 0 END), 0) AS notOnWhatsApp,
+    COALESCE(SUM(CASE WHEN score >= 60 THEN 1 ELSE 0 END), 0) AS highScore,
+    COALESCE(SUM(contacted), 0) AS contacted, COALESCE(SUM(replied), 0) AS replied,
+    CAST(COALESCE(ROUND(AVG(CASE WHEN score > 0 THEN score END)), 0) AS INTEGER) AS avgScore
+    FROM (${SCORED_LEADS_SQL} AND status = 'active')`).get(pid);
+  const total = q.total;
+  const readyNoCampaign = db.prepare(`SELECT COUNT(*) AS c FROM (${SCORED_LEADS_SQL} AND ready = 1
+    AND id NOT IN (SELECT lead_id FROM campaign_leads))`).get(pid).c;
   const dead = db.prepare('SELECT COUNT(*) as c FROM leads WHERE project_id = ? AND status = ?').get(pid, 'dead').c;
   const invalidPhone = db.prepare('SELECT COUNT(*) as c FROM leads WHERE project_id = ? AND status = ? AND phone_valid = ?').get(pid, 'active', 0).c;
   const inCampaign = db.prepare(`
@@ -138,49 +165,30 @@ app.get('/api/stats', resolveProject, requirePermission('dashboard.view', 'leads
   const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
   const wonRow = db.prepare("SELECT COUNT(*) as c, COALESCE(SUM(value), 0) as v FROM deals WHERE project_id = ? AND status = 'won' AND won_at >= ?").get(pid, monthStart.getTime());
 
-  const readyForOutreach = db.prepare(`
-    SELECT COUNT(*) as c FROM leads
-    WHERE project_id = ? AND status = 'active' AND verified = 1 AND phone_valid = 1
-  `).get(pid).c;
-
-  const verifiedNoTags = db.prepare(`
-    SELECT COUNT(*) as c FROM leads
-    WHERE project_id = ? AND status = 'active' AND verified = 1
-    AND id NOT IN (SELECT lead_id FROM lead_tags)
-  `).get(pid).c;
-
-  const verifiedNoTagsNoCampaign = db.prepare(`
-    SELECT COUNT(*) as c FROM leads
-    WHERE project_id = ? AND status = 'active' AND verified = 1
-    AND id NOT IN (SELECT lead_id FROM lead_tags)
-    AND id NOT IN (SELECT lead_id FROM campaign_leads)
-  `).get(pid).c;
-
   const totalCampaigns = db.prepare('SELECT COUNT(*) as c FROM campaigns WHERE project_id = ?').get(pid).c;
   const activeJobs = db.prepare("SELECT COUNT(*) as c FROM broadcast_jobs WHERE project_id = ? AND status IN ('pending', 'running')").get(pid).c;
 
   const stageBreakdown = db.prepare(`
     SELECT s.id, s.name, s.color,
       COUNT(l.id) as count,
-      SUM(CASE WHEN l.verified = 1 THEN 1 ELSE 0 END) as verified_count,
-      SUM(CASE WHEN l.verified = 0 THEN 1 ELSE 0 END) as unverified_count
+      COALESCE(SUM(l.ready), 0) as ready_count
     FROM stages s
-    LEFT JOIN leads l ON l.stage_id = s.id AND l.status = 'active' AND l.project_id = s.project_id
+    LEFT JOIN (${SCORED_LEADS_SQL} AND status = 'active') l ON l.stage_id = s.id
     WHERE s.project_id = ?
     GROUP BY s.id ORDER BY s.sort_order
-  `).all(pid);
+  `).all(pid, pid);
 
   const tagBreakdown = db.prepare(`
     SELECT t.id, t.name, t.color,
       COUNT(lt.lead_id) as total,
-      SUM(CASE WHEN l.verified = 1 THEN 1 ELSE 0 END) as verified_count,
-      SUM(CASE WHEN l.verified = 0 OR l.verified IS NULL THEN 1 ELSE 0 END) as unverified_count
+      COALESCE(SUM(l.ready), 0) as ready_count,
+      COALESCE(SUM(l.contacted), 0) as contacted_count
     FROM tags t
     LEFT JOIN lead_tags lt ON lt.tag_id = t.id
-    LEFT JOIN leads l ON l.id = lt.lead_id AND l.status = 'active'
+    LEFT JOIN (${SCORED_LEADS_SQL} AND status = 'active') l ON l.id = lt.lead_id
     WHERE t.project_id = ? AND t.show_in_dashboard = 1
     GROUP BY t.id ORDER BY t.name
-  `).all(pid);
+  `).all(pid, pid);
 
   const recentImports = db.prepare(`
     SELECT * FROM import_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 10
@@ -202,25 +210,28 @@ app.get('/api/stats', resolveProject, requirePermission('dashboard.view', 'leads
 
   res.json({
     outreach,
-    total, verified, unverified, dead, invalidPhone, inCampaign,
-    readyForOutreach, verifiedNoTags, verifiedNoTagsNoCampaign,
+    total, dead, invalidPhone, inCampaign,
+    ready: q.ready, readyNoCampaign, waUnchecked: q.waUnchecked, notOnWhatsApp: q.notOnWhatsApp, highScore: q.highScore,
+    avgScore: q.avgScore, contacted: q.contacted, replied: q.replied,
+    readyPercent: total > 0 ? Math.round((q.ready / total) * 100) : 0,
     totalClients, activeClients, totalCampaigns, activeJobs,
     openDeals: openDealsRow.c, openDealValue: openDealsRow.v, wonDealsThisMonth: wonRow.c, wonValueThisMonth: wonRow.v,
-    verifiedPercent: total > 0 ? Math.round((verified / total) * 100) : 0,
     stageBreakdown,
     tagBreakdown,
     recentImports,
     recentActivity,
     metrics: [
       { key: 'total', label: 'Total Leads', type: 'stat' },
-      { key: 'verified', label: 'Verified Leads', type: 'stat' },
-      { key: 'unverified', label: 'Unverified Leads', type: 'stat' },
+      { key: 'ready', label: 'Ready to contact', type: 'stat' },
+      { key: 'readyNoCampaign', label: 'Ready, not in a campaign', type: 'stat' },
+      { key: 'highScore', label: 'Score 60+', type: 'stat' },
+      { key: 'avgScore', label: 'Average score', type: 'stat' },
+      { key: 'waUnchecked', label: 'WhatsApp not checked', type: 'stat' },
+      { key: 'contacted', label: 'Contacted', type: 'stat' },
+      { key: 'replied', label: 'Replied', type: 'stat' },
       { key: 'dead', label: 'Dead Leads', type: 'stat' },
       { key: 'invalidPhone', label: 'Invalid Phone', type: 'stat' },
       { key: 'inCampaign', label: 'In Campaign', type: 'stat' },
-      { key: 'readyForOutreach', label: 'Ready for Outreach', type: 'stat' },
-      { key: 'verifiedNoTags', label: 'Verified, No Tags', type: 'stat' },
-      { key: 'verifiedNoTagsNoCampaign', label: 'Verified, No Tags & Campaign', type: 'stat' },
       { key: 'totalClients', label: 'Customers', type: 'stat' },
       { key: 'activeClients', label: 'Qualified contacts', type: 'stat' },
       { key: 'openDeals', label: 'Open deals', type: 'stat' },
@@ -270,8 +281,8 @@ app.post('/api/import/backup', resolveProject, requirePermission('settings.edit'
 app.get('/api/export/csv', resolveProject, requirePermission('leads.view'), (req, res) => {
   const db = getDB();
   const pid = req.project.id;
-  const leads = db.prepare("SELECT * FROM leads WHERE project_id = ? AND status = 'active' ORDER BY created_at ASC").all(pid);
-  const header = 'Name,Phone,Phone Valid,Email,Facebook,Instagram,TikTok,Link,Location,Notes,Verified,Stage,Campaigns';
+  const leads = db.prepare(`${SCORED_LEADS_SQL} AND status = 'active' ORDER BY created_at ASC`).all(pid);
+  const header = 'Name,Phone,Phone Valid,Email,Facebook,Instagram,TikTok,Link,Location,Notes,Score,Ready,On WhatsApp,Stage,Campaigns';
   const rows = leads.map(l => {
     const campNames = db.prepare('SELECT c.name FROM campaigns c INNER JOIN campaign_leads cl ON cl.campaign_id = c.id WHERE cl.lead_id = ?').all(l.id).map(c => c.name).join('; ');
     const stage = db.prepare('SELECT name FROM stages WHERE id = ?').get(l.stage_id);
@@ -286,13 +297,15 @@ app.get('/api/export/csv', resolveProject, requirePermission('leads.view'), (req
       csvEscape(l.link),
       csvEscape(l.location),
       csvEscape(l.notes),
-      l.verified ? 'Verified' : 'Unverified',
+      l.score,
+      l.ready ? 'Yes' : 'No',
+      l.wa_status === 'yes' ? 'Yes' : l.wa_status === 'no' ? 'No' : '',
       csvEscape(stage?.name || ''),
       csvEscape(campNames),
     ].join(',');
   });
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="leaddesk-export-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="pingo-export-${new Date().toISOString().slice(0, 10)}.csv"`);
   res.send('\uFEFF' + header + '\n' + rows.join('\n'));
 });
 
@@ -393,6 +406,16 @@ import { dirname, join } from 'path';
 import fs from 'fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+// The Meeting Notes desktop app (desktop/, `npm run package:win` there), downloadable from Settings: logged-in users only
+const DOWNLOADS = process.env.DOWNLOADS_DIR || join(__dirname, 'downloads');
+app.get('/downloads/:file', authMiddleware, (req, res) => {
+  const name = String(req.params.file);
+  if (!/^Pingo-Meeting-Notes-[\w.-]+\.zip$/.test(name)) return res.status(404).end();
+  const file = join(DOWNLOADS, name);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'The Meeting Notes app has not been built on this server yet' });
+  res.download(file, name);
+});
+
 const publicPath = join(__dirname, '..', 'client', 'dist');
 if (fs.existsSync(publicPath)) {
   app.use(express.static(publicPath));
@@ -406,6 +429,7 @@ if (fs.existsSync(publicPath)) {
 // Opens the database and runs migrations. A failed migration must stop the server here: the boot code below swallows
 // errors, which would leave a site that looks up but fails on every request.
 getDB();
+resetStuckMeetings();
 
 server.listen(PORT, HOST, () => {
   const ifaces = os.networkInterfaces();
@@ -416,7 +440,7 @@ server.listen(PORT, HOST, () => {
       if (iface.family === 'IPv4' && !iface.internal) addrs.push(iface.address);
     });
   });
-  console.log(`\n  LeadDesk server running on:\n`);
+  console.log(`\n  Pingo server running on:\n`);
   console.log(`    Local:   http://localhost:${PORT}`);
   if (HOST === '0.0.0.0') {
     addrs.forEach(ip => console.log(`    Network: http://${ip}:${PORT}`));
@@ -451,7 +475,7 @@ server.listen(PORT, HOST, () => {
   }, 3000);
 
   // Background job queue (reminders, email, sequences…). WORKER=off disables it, e.g. for a second instance.
-  if (process.env.WORKER !== 'off') startWorker();
+  if (process.env.WORKER !== 'off') { startWorker(); startSequences(); }
 
   // WhatsApp clients are now lazy-initialized per project (no global boot init)
   console.log('  WhatsApp: clients initialize per-project on demand.\n');

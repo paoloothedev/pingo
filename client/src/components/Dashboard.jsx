@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowUpRight, CheckCircle, Circle, UploadSimple, ListPlus, ChartLine, GearSix } from '@phosphor-icons/react'
+import { ArrowUpRight, CheckCircle, Circle, UploadSimple, ListPlus, ChartLine, GearSix, Spinner } from '@phosphor-icons/react'
+import { checkWhatsApp } from '../api'
+import TodayBrief from './TodayBrief'
+import { getFollowupCounts } from '../api'
+
+// Cards saved before "verified" was replaced by the computed readiness and score
+const LEGACY_METRICS = { verified: 'ready', readyForOutreach: 'ready', unverified: 'waUnchecked', verifiedNoTags: 'readyNoCampaign', verifiedNoTagsNoCampaign: 'readyNoCampaign' }
+const LEGACY_NAMES = { Verified: 'Ready to contact', 'Ready for Outreach': 'Ready, not in a campaign' }
 
 function ago(ts) {
   const diff = Date.now() - ts
@@ -46,6 +53,15 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
     } catch { return null }
   })
   const [showCustomize, setShowCustomize] = useState(false)
+  const [waCheck, setWaCheck] = useState(null)
+  const runWaCheck = async () => {
+    setWaCheck({ running: true })
+    try {
+      const r = await checkWhatsApp()
+      setWaCheck({ text: `Checked ${r.checked}: ${r.on_whatsapp} on WhatsApp, ${r.not_on_whatsapp} not.` })
+      loadStats()
+    } catch (err) { setWaCheck({ text: err.message || 'Could not check numbers.', error: true }) }
+  }
 
   useEffect(() => {
     loadStats()
@@ -73,8 +89,9 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
         if (tag?.color) resolvedColor = tag.color
         tags.push({ ...c, value, resolvedColor })
       } else {
-        value = stats?.[c.metric] ?? 0
-        general.push({ ...c, value, resolvedColor })
+        const metric = LEGACY_METRICS[c.metric] || c.metric
+        value = stats?.[metric] ?? 0
+        general.push({ ...c, name: LEGACY_METRICS[c.metric] ? (LEGACY_NAMES[c.name] || c.name) : c.name, value, resolvedColor })
       }
     }
     return { generalCards: general, stageCards: stages, tagCards: tags }
@@ -95,6 +112,8 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
           Customize Cards
         </button>
       </div>
+
+      <FollowupStrip goView={goView} />
 
       <motion.div
         variants={containerVariants}
@@ -179,6 +198,8 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
         </motion.div>
       )}
 
+      <TodayBrief goView={goView} />
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
         <motion.div
           initial={{ opacity: 0, y: 16 }}
@@ -187,24 +208,42 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
           className="lg:col-span-2 rounded-xl border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-900/50"
         >
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Verification Progress</h2>
-            <span className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{stats.verifiedPercent ?? 0}%</span>
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Ready to contact</h2>
+            <span className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{stats.ready ?? 0}</span>
           </div>
           <div className="h-2.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden mb-3">
             <motion.div
               initial={{ width: 0 }}
-              animate={{ width: `${stats.verifiedPercent || 0}%` }}
+              animate={{ width: `${stats.readyPercent || 0}%` }}
               transition={{ duration: 1, ease: [0.16, 1, 0.3, 1], delay: 0.3 }}
               className="h-full rounded-full bg-emerald-500"
             />
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            <span className="text-emerald-600 dark:text-emerald-400 font-medium">{stats.verified ?? 0} verified</span>
+            Valid number, not known to be off WhatsApp, never messaged, not opted out.
             <span className="mx-1.5">&middot;</span>
-            {stats.unverified ?? 0} unverified
+            {stats.total ?? 0} active contacts
             <span className="mx-1.5">&middot;</span>
-            {stats.total ?? 0} total active
+            average score {stats.avgScore ?? 0}
           </p>
+          <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[['Score 60+', stats.highScore], ['Not in a campaign', stats.readyNoCampaign], ['Contacted', stats.contacted], ['Replied', stats.replied]].map(([k, v]) => (
+              <div key={k} className="rounded-lg bg-zinc-50 dark:bg-zinc-800/60 px-3 py-2">
+                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">{k}</div>
+                <div className="text-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{v ?? 0}</div>
+              </div>
+            ))}
+          </div>
+          {stats.waUnchecked > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              <span>{stats.waUnchecked} numbers not checked on WhatsApp yet.</span>
+              <button onClick={runWaCheck} disabled={waCheck?.running}
+                className="inline-flex items-center gap-1 px-2.5 h-7 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 disabled:opacity-50">
+                {waCheck?.running ? <><Spinner size={12} className="animate-spin" /> Checking…</> : 'Check up to 200 now'}
+              </button>
+              {waCheck?.text && <span className={waCheck.error ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}>{waCheck.text}</span>}
+            </div>
+          )}
         </motion.div>
 
         <motion.div
@@ -326,8 +365,8 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
                 <tr className="border-b border-zinc-100 dark:border-zinc-800">
                   <th className="text-left py-2.5 px-5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Tag</th>
                   <th className="text-left py-2.5 px-5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Total</th>
-                  <th className="text-left py-2.5 px-5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Verified</th>
-                  <th className="text-left py-2.5 px-5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Unverified</th>
+                  <th className="text-left py-2.5 px-5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Ready</th>
+                  <th className="text-left py-2.5 px-5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Contacted</th>
                 </tr>
               </thead>
               <tbody>
@@ -338,8 +377,8 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
                       <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium text-white" style={{ background: t.color }}>{t.name}</span>
                     </td>
                     <td className="py-3 px-5 text-xs text-zinc-900 dark:text-zinc-100 font-medium">{t.total || 0}</td>
-                    <td className="py-3 px-5 text-xs text-emerald-600 dark:text-emerald-400">{t.verified_count || 0}</td>
-                    <td className="py-3 px-5 text-xs text-zinc-500 dark:text-zinc-400">{t.unverified_count || 0}</td>
+                    <td className="py-3 px-5 text-xs text-emerald-600 dark:text-emerald-400">{t.ready_count || 0}</td>
+                    <td className="py-3 px-5 text-xs text-zinc-500 dark:text-zinc-400">{t.contacted_count || 0}</td>
                   </tr>
                 ))}
               </tbody>
@@ -348,5 +387,26 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
         </motion.div>
       )}
     </div>
+  )
+}
+
+// Today's follow-ups: due, overdue and replies waiting for us. Opens the Follow-ups page.
+function FollowupStrip({ goView }) {
+  const [c, setC] = useState(null)
+  useEffect(() => { getFollowupCounts().then(setC).catch(() => {}) }, [])
+  if (!c) return null
+  const parts = [[c.replied, 'replied, waiting for you', 'text-emerald-700 dark:text-emerald-400'], [c.overdue, 'overdue', 'text-red-600 dark:text-red-400'], [c.due, 'due today', 'text-zinc-700 dark:text-zinc-300']]
+  return (
+    <button onClick={() => goView('followups')}
+      className="w-full mb-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 px-5 py-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-left hover:border-emerald-400/60 transition-colors">
+      <div>
+        <div className="text-[11px] font-medium uppercase tracking-wider text-sky-600 dark:text-sky-400">Follow-ups today</div>
+        <div className="text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">{c.total}</div>
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {parts.map(([n, l, cls]) => <span key={l} className={cls}><b className="tabular-nums">{n}</b> {l}</span>)}
+      </div>
+      <span className="ml-auto text-xs font-medium text-emerald-600 dark:text-emerald-400">Open the queue →</span>
+    </button>
   )
 }

@@ -49,7 +49,7 @@ export default function WhatsAppPage({ showToast }) {
   const handleInit = async () => { socket?.emit('wa_init', { projectId: pid() }) }
   const handleDisconnect = async () => { socket?.emit('wa_disconnect', { projectId: pid() }) }
   const handleLogout = async () => {
-    if (!window.confirm('Log out this WhatsApp number? LeadDesk remembers it: if you link it again later, its warm-up, health and limits come back.')) return
+    if (!window.confirm('Log out this WhatsApp number? Pingo remembers it: if you link it again later, its warm-up, health and limits come back.')) return
     socket?.emit('wa_logout', { projectId: pid() })
   }
 

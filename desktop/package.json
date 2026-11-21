@@ -1,0 +1,20 @@
+{
+  "name": "pingo-meeting-notes",
+  "productName": "Pingo Meeting Notes",
+  "version": "1.0.0",
+  "description": "Live subtitles and notes for any meeting on your Windows PC, saved to Pingo. Speech is transcribed on your own computer.",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "package:win": "node build.mjs --package win32",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.0",
+    "@huggingface/transformers": "4.3.2",
+    "electron": "45.2.3",
+    "esbuild": "0.25.10"
+  }
+}

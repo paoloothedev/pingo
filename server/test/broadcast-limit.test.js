@@ -14,8 +14,16 @@ before(async () => {
   pid = (await root.post('/projects', { name: 'WA' })).body.id;
   P = root.as(pid);
   const names = ['Cafe Nile', 'Bakery Rose', 'Salon Huda', 'Gym Omar', 'Shawarma Ali'];
+  // Written per contact, as a person (or the AI) would: different openings, bodies and closing questions
+  const messages = [
+    'Morning! Your terrace looks lovely in the photos. Do you take group bookings for the weekend?',
+    'Hi there, the rose cake on your page caught my eye. Are custom orders possible for next Thursday?',
+    'Salam Huda, saw you opened late hours recently. Is that working well for new clients?',
+    'Hey Omar, 4.9 stars with 300 reviews is rare for a gym. Who handles your class signups?',
+    'Ali, people keep praising your garlic sauce online. Have you thought about a second branch in Khobar?',
+  ];
   for (let i = 0; i < names.length; i++) {
-    leads.push((await P.post('/contacts', { name: names[i], phone: `96653000000${i}`, message: `Unique note ${i}: ${'xyz'.repeat(i)} ${names[i]} has ${i + 3} branches — open for a chat?` })).body);
+    leads.push((await P.post('/contacts', { name: names[i], phone: `96653000000${i}`, message: messages[i] })).body);
   }
 });
 after(async () => { await srv?.stop(); });
@@ -34,29 +42,41 @@ test('daily status and health: a never-connected number has no new-chat allowanc
 
 test('limits: defaults, clamped updates, warm-up override', async () => {
   const l = (await P.get('/jobs/limits')).body;
-  assert.equal(l.limits.maxNewChatsPerDay, 40);
+  assert.equal(l.limits.maxNewChatsPerDay, 15);
+  assert.equal(l.safe_new_chats_per_day, 15);
   assert.equal(l.bounds.maxNewChatsPerDay[1], 50);
   const u = (await P.put('/jobs/limits', { limits: { maxNewChatsPerDay: 80, minDelaySec: 60 } })).body.limits;
   assert.equal(u.maxNewChatsPerDay, 50);
   assert.equal(u.minDelaySec, 60);
-  await P.put('/jobs/limits', { limits: { maxNewChatsPerDay: 40, minDelaySec: 45 } });
+  await P.put('/jobs/limits', { limits: { maxNewChatsPerDay: 15, minDelaySec: 45 } });
 
   assert.equal((await P.put('/jobs/health/warmup', { days_ago: -1 })).status, 400);
   const h = (await P.put('/jobs/health/warmup', { days_ago: 30 })).body;
   assert.equal(h.warmup.day, 30);
-  assert.equal(h.today.new_chat_limit, 40);
+  assert.equal(h.today.new_chat_limit, 15);
 });
 
 test('estimate flags links, prices, missing question and look-alike messages; sends nothing', async () => {
   const codes = async (message) => (await P.post('/jobs/estimate', { leads: ids(leads), message })).body.problems.map(p => p.code).sort();
-  assert.deepEqual(await codes('Hi {{name}}, see https://x.com — only 99 SAR!'), ['link', 'no_question', 'price']);
-  assert.deepEqual(await codes('Hi {{name}}, we help local shops get more WhatsApp orders every week. Interested?'), ['similar']);
+  assert.deepEqual(await codes('Hi {{name}}, see https://x.com — only 99 SAR!'), ['link', 'no_question', 'price', 'same_closing']);
+  assert.deepEqual(await codes('Hi {{name}}, we help local shops get more WhatsApp orders every week. Interested?'), ['same_closing', 'similar']);
   assert.deepEqual(await codes('{{message}}'), []);
   const e = (await P.post('/jobs/estimate', { leads: ids(leads), message: '{{message}}' })).body;
   assert.equal(e.eligible, 5);
   assert.equal(e.new_chats, 5);
   assert.ok(e.estimate.days >= 1);
   assert.equal((await P.get('/jobs')).body.length, 0);
+});
+
+test('bulk fingerprints and repeated per-contact messages are refused', async () => {
+  const templated = ['A', 'B', 'C', 'D', 'E'].map((x, i) => `Unique note ${i}: ${x.repeat(i + 1)} shop has ${i + 3} branches, open for a chat?`);
+  for (const [i, l] of leads.entries()) await P.put(`/contacts/${l.id}`, { message: templated[i] });
+  const codes = (await P.post('/jobs/estimate', { leads: ids(leads), message: '{{message}}' })).body.problems.map(p => p.code);
+  assert.ok(codes.includes('same_closing'), codes.join());
+  for (const l of leads) await P.put(`/contacts/${l.id}`, { message: 'Do you take orders on WhatsApp?' });
+  const dup = (await P.post('/jobs/estimate', { leads: ids(leads), message: '{{message}}' })).body.problems.find(p => p.code === 'duplicate_messages');
+  assert.equal(dup.count, 4);
+  for (const l of leads) await P.put(`/contacts/${l.id}`, { message: l.message });
 });
 
 test('create is refused (422) when content rules fail', async () => {

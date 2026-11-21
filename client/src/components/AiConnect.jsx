@@ -32,9 +32,11 @@ function CopyField({ value, showToast }) {
   )
 }
 
-export default function ClaudeConnect({ showToast }) {
+// Settings → AI assistants (MCP): personal tokens for any MCP client (desktop chat apps, coding agents, automation tools).
+export default function AiConnect({ showToast }) {
   const [tokens, setTokens] = useState([])
-  const [name, setName] = useState('Claude')
+  const [name, setName] = useState('AI assistant')
+  const [scope, setScope] = useState('full')
   const [created, setCreated] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -44,50 +46,55 @@ export default function ClaudeConnect({ showToast }) {
   const create = async () => {
     setBusy(true)
     try {
-      const t = await createApiToken(name.trim() || 'Claude')
+      const t = await createApiToken(name.trim() || 'AI assistant', scope)
       setCreated(t)
       load()
-    } catch (e) { showToast(e.message || 'Failed to create the connection.', true) }
+    } catch (e) { showToast(e.message || 'Failed to create the token.', true) }
     setBusy(false)
   }
 
   const revoke = async (t) => {
-    if (!confirm(`Disconnect "${t.name}"? Anything using this link stops working.`)) return
+    if (!confirm(`Remove "${t.name}"? Anything using this token stops working.`)) return
     try {
       await deleteApiToken(t.id)
       if (created?.id === t.id) setCreated(null)
       load()
-      showToast('Connection removed.')
+      showToast('Token removed.')
     } catch (e) { showToast(e.message || 'Failed.', true) }
   }
 
-  const url = created ? `${window.location.origin}/mcp/${created.token}` : ''
+  const endpoint = `${window.location.origin}/mcp`
+  const config = created ? JSON.stringify({ mcpServers: { pingo: { type: 'http', url: endpoint, headers: { Authorization: `Bearer ${created.token}` } } } }, null, 2) : ''
   const isLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname)
 
   return (
     <div className="space-y-5">
-      <Section title="Connect Claude" desc="Let Claude work in LeadDesk for you: read your contacts, write a message for each one, run Google Maps scrapes, update stages, tags, deals and more. Claude acts as you, with your permissions and workspaces.">
+      <Section title="Connect an AI assistant (MCP)" desc="Any app that speaks the Model Context Protocol can work in Pingo for you: read and score contacts, write a message for each one, run Google Maps scrapes, log notes and tasks, manage campaigns. It acts as you, with your permissions and workspaces, and asks you before sending anything.">
         <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
-          <input value={name} onChange={e => setName(e.target.value)} placeholder="Connection name" className={`${inputCls} w-full sm:w-56`} />
+          <input value={name} onChange={e => setName(e.target.value)} placeholder="Name, e.g. My laptop" className={`${inputCls} w-full sm:w-56`} />
+          <select value={scope} onChange={e => setScope(e.target.value)} className={`${inputCls} w-full sm:w-52`}>
+            <option value="full">Full access (can change and send)</option>
+            <option value="read">Read-only (can only look)</option>
+          </select>
           <button onClick={create} disabled={busy}
             className="inline-flex items-center justify-center gap-1.5 px-4 h-9 rounded-lg text-xs font-medium bg-emerald-500 text-white hover:bg-emerald-600 transition-colors active:scale-[0.98] disabled:opacity-50">
-            <Plugs size={13} /> {busy ? 'Creating…' : 'Create connection link'}
+            <Plugs size={13} /> {busy ? 'Creating…' : 'Create token'}
           </button>
         </div>
 
         {created && (
           <div className="mt-4 space-y-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-4">
-            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Copy this link now — it is shown only once.</p>
-            <CopyField value={url} showToast={showToast} />
+            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Copy it now: the token is shown only once.</p>
             <div className="text-xs text-zinc-600 dark:text-zinc-300 space-y-2 leading-relaxed">
-              <p><span className="font-semibold text-zinc-800 dark:text-zinc-100">claude.ai / Claude app:</span> Settings → Connectors → Add custom connector → paste the link.</p>
-              <p className="font-semibold text-zinc-800 dark:text-zinc-100">Claude Code:</p>
-              <CopyField value={`claude mcp add --transport http leaddesk ${url}`} showToast={showToast} />
+              <p><span className="font-semibold text-zinc-800 dark:text-zinc-100">Recommended:</span> the server URL plus the token in an <span className="font-mono">Authorization</span> header. Most MCP clients accept this config:</p>
+              <CopyField value={config} showToast={showToast} />
+              <p><span className="font-semibold text-zinc-800 dark:text-zinc-100">If your app only takes a URL</span> (no headers), use this link instead. The token is inside it, so it can end up in logs: prefer the header when you can.</p>
+              <CopyField value={`${endpoint}/${created.token}`} showToast={showToast} />
             </div>
             {isLocal && (
               <p className="flex gap-1.5 text-xs text-amber-700 dark:text-amber-400">
                 <Warning size={14} className="shrink-0 mt-0.5" />
-                This address only works on your network. For claude.ai, open LeadDesk from its public address and create the link there.
+                This address only works on your network. For apps that connect from the internet, open Pingo from its public address and create the token there.
               </p>
             )}
           </div>
@@ -95,19 +102,19 @@ export default function ClaudeConnect({ showToast }) {
 
         <p className="flex gap-1.5 mt-4 text-xs text-zinc-500 dark:text-zinc-400">
           <Warning size={14} className="shrink-0 mt-0.5" />
-          Anyone with the link can use LeadDesk as you. Keep it private; if it leaks, remove it below.
+          Anyone with a full-access token can use Pingo as you. Keep it private; if it leaks, remove it below.
         </p>
       </Section>
 
-      <Section title="Active connections">
+      <Section title="Active tokens">
         {tokens.length === 0 ? (
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">No connections yet.</p>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">No tokens yet.</p>
         ) : (
           <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {tokens.map(t => (
               <div key={t.id} className="flex items-center gap-3 py-2.5">
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">{t.name}</div>
+                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">{t.name} {t.scope === 'read' && <span className="ml-1 px-1.5 rounded bg-zinc-100 dark:bg-zinc-800 text-[10px] text-zinc-500">read-only</span>}</div>
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                     {t.prefix}… · created {new Date(t.created_at).toLocaleDateString()} · {t.last_used_at ? `last used ${new Date(t.last_used_at).toLocaleString()}` : 'never used'}
                   </div>

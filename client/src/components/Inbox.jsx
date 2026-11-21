@@ -2,23 +2,39 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { io } from 'socket.io-client'
 import {
   ArrowLeft, Check, Checks, CheckCircle, ArrowCounterClockwise, ChatCircleText, DownloadSimple, File as FileIcon, MagnifyingGlass, MapPin,
-  PaperPlaneRight, Plus, Prohibit, Spinner, UserPlus, Warning, X,
+  PaperPlaneRight, Plus, Prohibit, Spinner, UserPlus, Warning, X, Sparkle,
 } from '@phosphor-icons/react'
 import {
   getChats, getChat, getChatMessages, getChatMedia, markChatRead, sendChatMessage, updateChat, createContactFromChat, openChat,
-  getProjectMembers, getLeads, getCurrentProjectId,
+  getProjectMembers, getLeads, getCurrentProjectId, suggestReply,
 } from '../api'
 import { can } from '../permissions'
 
 const FILTERS = [
   { id: 'open', label: 'Open' },
   { id: 'unread', label: 'Unread' },
+  { id: 'hot', label: 'Hot', title: 'The AI says: interested or asked a question' },
   { id: 'mine', label: 'Mine' },
   { id: 'unassigned', label: 'Unassigned' },
   { id: 'done', label: 'Done' },
 ]
 
 const chatTitle = (c) => c.name || (c.phone ? `+${c.phone}` : 'Unknown number')
+
+// What the AI made of the latest reply (Settings → AI)
+const AI_LABEL = {
+  interested: ['Interested', 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'],
+  question: ['Question', 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'],
+  not_now: ['Not now', 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'],
+  not_interested: ['Not interested', 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400'],
+  wrong_number: ['Wrong number', 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400'],
+  opt_out: ['Opted out', 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'],
+}
+function AiLabel({ label, title }) {
+  const l = AI_LABEL[label]
+  if (!l) return null
+  return <span title={title || 'Label from the AI'} className={`shrink-0 px-1.5 h-4 leading-4 rounded text-[9px] font-medium ${l[1]}`}>{l[0]}</span>
+}
 
 function listTime(ts) {
   if (!ts) return ''
@@ -101,7 +117,7 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
             </div>
             <div className="flex gap-1 overflow-x-auto -mx-1 px-1 pb-0.5">
               {FILTERS.map(f => (
-                <button key={f.id} onClick={() => setFilter(f.id)} className={`px-2.5 h-6 shrink-0 rounded-full text-[11px] font-medium transition-colors ${
+                <button key={f.id} onClick={() => setFilter(f.id)} title={f.title} className={`px-2.5 h-6 shrink-0 rounded-full text-[11px] font-medium transition-colors ${
                   filter === f.id ? 'bg-emerald-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
                 }`}>{f.label}</button>
               ))}
@@ -126,6 +142,7 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
                   <span dir="auto" className="flex-1 min-w-0 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                     {c.last_direction === 'out' && <span className="text-zinc-400">You: </span>}{c.last_text || ' '}
                   </span>
+                  <AiLabel label={c.ai_label} title={c.ai_summary} />
                   {c.assigned_name && <span className="shrink-0 max-w-[70px] truncate px-1.5 h-4 leading-4 rounded text-[9px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">{c.assigned_name}</span>}
                   {c.unread > 0 && <span className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] font-semibold flex items-center justify-center">{c.unread}</span>}
                 </div>
@@ -160,6 +177,7 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState(null)
+  const [suggesting, setSuggesting] = useState(false)
   const scroller = useRef(null)
   const stickToBottom = useRef(true)
 
@@ -308,7 +326,20 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
               <button onClick={() => setSendError(null)} aria-label="Dismiss"><X size={12} /></button>
             </div>
           )}
+          {chat.ai_summary && (
+            <p className="mb-2 px-1 flex items-start gap-1.5 text-[11px] text-violet-700 dark:text-violet-300" dir="auto">
+              <Sparkle size={12} className="shrink-0 mt-px" /><AiLabel label={chat.ai_label} /><span>{chat.ai_summary}</span>
+            </p>
+          )}
           <div className="flex items-end gap-2">
+            <button onClick={async () => {
+                setSuggesting(true)
+                try { setText((await suggestReply(chatId)).text) } catch (err) { showToast(err.message, true) }
+                setSuggesting(false)
+              }} disabled={suggesting || chat.do_not_contact} title="Suggest a reply with AI (you can edit it before sending)" aria-label="Suggest a reply"
+              className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-700 text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-900/20 disabled:opacity-40">
+              {suggesting ? <Spinner size={15} className="animate-spin" /> : <Sparkle size={15} />}
+            </button>
             <textarea dir="auto" rows={1} value={text} onChange={e => setText(e.target.value)} disabled={chat.do_not_contact} maxLength={4000}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
               placeholder="Write a message. Enter sends it on WhatsApp."

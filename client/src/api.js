@@ -24,6 +24,11 @@ async function request(path, options = {}) {
   return res.json();
 }
 
+// Change an account's password (your own, or one you manage). Also clears the "must change the default password" lock.
+export function changePassword(accountId, password) {
+  return request(`/accounts/${encodeURIComponent(accountId)}/change-password`, { method: 'POST', body: JSON.stringify({ password }) });
+}
+
 // ── Projects (no project header required) ───────────────────────
 export function getProjects() {
   return request('/projects');
@@ -63,6 +68,11 @@ export function updateLead(id, data) {
 
 export function deleteLead(id) {
   return request('/leads/' + id, { method: 'DELETE' });
+}
+
+// Look up which numbers are on WhatsApp (sends nothing). No ids = up to 200 unchecked contacts.
+export function checkWhatsApp(ids) {
+  return request('/contacts/check-whatsapp', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) })
 }
 
 export function bulkAction(ids, action, stageId, tagId, value) {
@@ -238,6 +248,17 @@ export function setWarmupDays(daysAgo) {
 export function getWaNumbers() {
   return request('/jobs/numbers');
 }
+// Restriction mode and automatic pauses (Settings → WhatsApp)
+export function markWaRestricted(reason) {
+  return request('/jobs/health/restricted', { method: 'POST', body: JSON.stringify({ reason }) });
+}
+export function clearWaRestriction() {
+  return request('/jobs/health/clear-restriction', { method: 'POST', body: '{}' });
+}
+export function resumeWaOutreach() {
+  return request('/jobs/health/resume', { method: 'POST', body: '{}' });
+}
+
 export function dismissWaAlert() {
   return request('/jobs/health/dismiss-alert', { method: 'POST' });
 }
@@ -275,9 +296,6 @@ export function deleteTemplate(id) {
 export function getImportLogs() {
   return request('/import-logs');
 }
-export function getAuditLog(limit) {
-  return request('/audit-log' + (limit ? '?limit=' + limit : ''));
-}
 
 // ── Settings ────────────────────────────────────────────────────
 export function getSettings() {
@@ -285,45 +303,6 @@ export function getSettings() {
 }
 export function saveSetting(key, value) {
   return request('/settings', { method: 'PUT', body: JSON.stringify({ key, value }) });
-}
-
-// ── Clients ─────────────────────────────────────────────────────
-export function getClients(params = {}) {
-  const qs = new URLSearchParams(params).toString();
-  return request('/clients' + (qs ? '?' + qs : ''));
-}
-export function getClient(id) {
-  return request('/clients/' + id);
-}
-export function createClient(data) {
-  return request('/clients', { method: 'POST', body: JSON.stringify(data) });
-}
-export function updateClient(id, data) {
-  return request('/clients/' + id, { method: 'PUT', body: JSON.stringify(data) });
-}
-export function deleteClient(id) {
-  return request('/clients/' + id, { method: 'DELETE' });
-}
-export function addClientActivity(id, action, details) {
-  return request('/clients/' + id + '/activity', { method: 'POST', body: JSON.stringify({ action, details }) });
-}
-
-// ── Email Campaigns ─────────────────────────────────────────────
-export function getEmailCampaigns() {
-  return request('/email-campaigns');
-}
-export function createEmailCampaign(data) {
-  return request('/email-campaigns', { method: 'POST', body: JSON.stringify(data) });
-}
-export function updateEmailCampaign(id, data) {
-  return request('/email-campaigns/' + id, { method: 'PUT', body: JSON.stringify(data) });
-}
-export function deleteEmailCampaign(id) {
-  return request('/email-campaigns/' + id, { method: 'DELETE' });
-}
-export function addLeadsToEmailCampaign(id, leadIds, count, force) {
-  const body = leadIds ? { leadIds, force } : { count, force };
-  return request('/email-campaigns/' + id + '/leads', { method: 'POST', body: JSON.stringify(body) });
 }
 
 // ── Google Maps Scraper ─────────────────────────────────────────
@@ -423,10 +402,6 @@ export function reorderPipelineStages(pipelineId, orderedIds) {
 }
 
 // ── Deals ───────────────────────────────────────────────────────
-export function getDeals(params = {}) {
-  const qs = new URLSearchParams(params).toString();
-  return request('/deals' + (qs ? '?' + qs : ''));
-}
 export function getDealsBoard(params = {}) {
   const qs = new URLSearchParams(params).toString();
   return request('/deals/board' + (qs ? '?' + qs : ''));
@@ -486,32 +461,146 @@ export function dismissDuplicate(reason, value) {
   return request('/contacts/duplicates/dismiss', { method: 'POST', body: JSON.stringify({ reason, value }) });
 }
 
-// ── Personal access tokens (Claude / MCP; no project header needed) ──
+// ── Personal access tokens (AI assistants over MCP; no project header needed) ──
 export function getApiTokens() {
   return request('/tokens');
 }
-export function createApiToken(name) {
-  return request('/tokens', { method: 'POST', body: JSON.stringify({ name }) });
+export function createApiToken(name, scope = 'full') {
+  return request('/tokens', { method: 'POST', body: JSON.stringify({ name, scope }) });
 }
 export function deleteApiToken(id) {
   return request('/tokens/' + id, { method: 'DELETE' });
 }
 
-// ── File library ────────────────────────────────────────────────
-export function getFiles() {
-  return request('/files');
+// ── Timeline & tasks ────────────────────────────────────────────
+export function getActivities(entityType, entityId) {
+  return request(`/activities?entity_type=${entityType}&entity_id=${encodeURIComponent(entityId)}`);
 }
-export function uploadFile(file, name) {
-  const formData = new FormData();
-  formData.append('file', file);
-  if (name) formData.append('name', name);
-  const headers = {};
-  if (currentProjectId) headers['X-Project-Id'] = currentProjectId;
-  return fetch(API + '/files/upload', { method: 'POST', credentials: 'include', headers, body: formData }).then(r => r.json().then(d => { if (!r.ok) throw new Error(d.error || 'Upload failed'); return d; }));
+export function addActivity(data) {
+  return request('/activities', { method: 'POST', body: JSON.stringify(data) });
 }
-export function deleteFile(id) {
-  return request('/files/' + id, { method: 'DELETE' });
+export function deleteActivity(id) {
+  return request('/activities/' + id, { method: 'DELETE' });
 }
-export function sendFile(fileId, contactId, caption) {
-  return request('/files/' + fileId + '/send', { method: 'POST', body: JSON.stringify({ contact_id: contactId, caption }) });
+export function getTasks(params = {}) {
+  const qs = new URLSearchParams(params).toString();
+  return request('/tasks' + (qs ? '?' + qs : ''));
 }
+export function getTaskCounts() {
+  return request('/tasks/counts');
+}
+export function createTask(data) {
+  return request('/tasks', { method: 'POST', body: JSON.stringify(data) });
+}
+export function updateTask(id, data) {
+  return request('/tasks/' + id, { method: 'PUT', body: JSON.stringify(data) });
+}
+export function deleteTask(id) {
+  return request('/tasks/' + id, { method: 'DELETE' });
+}
+
+// ── Built-in AI (needs the workspace's own API key; never sends messages) ──
+export function getAiSettings() {
+  return request('/ai/settings');
+}
+export function saveAiSettings(data) {
+  return request('/ai/settings', { method: 'PUT', body: JSON.stringify(data) });
+}
+export function testAi() {
+  return request('/ai/test', { method: 'POST', body: '{}' });
+}
+export function getBrief(refresh = false) {
+  return request('/ai/brief' + (refresh ? '?refresh=1' : ''));
+}
+export function suggestReply(chatId, instructions) {
+  return request('/ai/suggest-reply', { method: 'POST', body: JSON.stringify({ chat_id: chatId, instructions }) });
+}
+export function classifyChat(chatId) {
+  return request('/ai/classify', { method: 'POST', body: JSON.stringify({ chat_id: chatId }) });
+}
+export function aiWriteMessages(leadIds, instructions, overwrite) {
+  return request('/ai/write-messages', { method: 'POST', body: JSON.stringify({ lead_ids: leadIds, instructions, overwrite }) });
+}
+export function aiFitScore(leadIds) {
+  return request('/ai/fit-score', { method: 'POST', body: JSON.stringify({ lead_ids: leadIds }) });
+}
+
+// ── Follow-up sequences ─────────────────────────────────────────
+export function getSequences() {
+  return request('/sequences');
+}
+export function getSequence(id) {
+  return request('/sequences/' + id);
+}
+export function createSequence(data) {
+  return request('/sequences', { method: 'POST', body: JSON.stringify(data) });
+}
+export function updateSequence(id, data) {
+  return request('/sequences/' + id, { method: 'PUT', body: JSON.stringify(data) });
+}
+export function deleteSequence(id) {
+  return request('/sequences/' + id, { method: 'DELETE' });
+}
+export function enrollInSequence(id, leadIds) {
+  return request(`/sequences/${id}/enroll`, { method: 'POST', body: JSON.stringify({ lead_ids: leadIds }) });
+}
+export function stopEnrollment(id, enrollmentId) {
+  return request(`/sequences/${id}/enrollments/${enrollmentId}/stop`, { method: 'POST', body: '{}' });
+}
+
+// ── Follow-ups ──────────────────────────────────────────────────
+const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body || {}) });
+const put = (path, body) => request(path, { method: 'PUT', body: JSON.stringify(body || {}) });
+const enc = encodeURIComponent;
+export const getFollowups = () => request('/followups');
+export const getFollowupCounts = () => request('/followups/counts');
+export const getFollowupSettings = () => request('/followups/settings');
+export const saveFollowupSettings = (data) => put('/followups/settings', data);
+export const sendFollowup = (id, text, templateId) => post(`/followups/${enc(id)}/send`, { text, ...(templateId !== undefined ? { template_id: templateId } : {}) });
+export const markFollowupSent = (id, data) => post(`/followups/${enc(id)}/mark-sent`, data);
+export const snoozeFollowup = (id, days) => post(`/followups/${enc(id)}/snooze`, { days });
+export const markLost = (id, reason) => post(`/followups/${enc(id)}/lost`, { reason });
+export const applyStageSuggestion = (id, accept) => post(`/followups/${enc(id)}/suggestion`, { accept });
+export const fillFollowupTemplate = (id, templateId) => post(`/followups/${enc(id)}/template`, templateId ? { template_id: templateId } : {});
+export const aiFollowupDraft = (id, instructions, templateId) => post(`/followups/${enc(id)}/ai-draft`, { instructions, template_id: templateId || undefined });
+export const getMeetings = (days = 30) => request(`/followups/meetings?days=${days}`);
+export const getFollowupTemplates = () => request('/followups/templates');
+export const createFollowupTemplate = (data) => post('/followups/templates', data);
+export const updateFollowupTemplate = (id, data) => put(`/followups/templates/${enc(id)}`, data);
+export const deleteFollowupTemplate = (id) => request(`/followups/templates/${enc(id)}`, { method: 'DELETE' });
+export const getContactAssets = (id) => request(`/followups/${enc(id)}/assets`);
+export const logContactAsset = (id, data) => post(`/followups/${enc(id)}/assets`, data);
+export const removeContactAsset = (id, sendId) => request(`/followups/${enc(id)}/assets/${enc(sendId)}`, { method: 'DELETE' });
+export const emailContact = (id, data) => post(`/followups/${enc(id)}/email`, data);
+
+// ── Assets library ──────────────────────────────────────────────
+export const getAssets = () => request('/assets');
+export const createLinkAsset = (data) => post('/assets', data);
+export const updateAsset = (id, data) => put(`/assets/${enc(id)}`, data);
+export const deleteAsset = (id) => request(`/assets/${enc(id)}`, { method: 'DELETE' });
+export const assetFileUrl = (id) => `${API}/assets/${enc(id)}/file`;
+export async function uploadAsset(file, name, notes) {
+  const fd = new FormData();
+  fd.append('file', file);
+  if (name) fd.append('name', name);
+  if (notes) fd.append('notes', notes);
+  const res = await fetch(API + '/assets', { method: 'POST', credentials: 'include', headers: projectHeaders(), body: fd });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Upload failed');
+  return res.json();
+}
+
+// ── Reports and email settings ──────────────────────────────────
+export const getFunnelReport = (by) => request(`/reports/funnel?by=${enc(by)}`);
+export const getTemplateReport = () => request('/reports/templates');
+export const getReplyTimeReport = () => request('/reports/reply-time');
+export const getEmailSettings = () => request('/email/settings');
+export const saveEmailSettings = (data) => put('/email/settings', data);
+export const testEmailSettings = () => post('/email/test');
+
+// ── Recorded meetings ───────────────────────────────────────────
+export const getRecordedMeetings = (params = {}) => request('/meetings?' + new URLSearchParams(params).toString());
+export const getRecordedMeeting = (id) => request(`/meetings/${encodeURIComponent(id)}`);
+export const updateRecordedMeeting = (id, data) => request(`/meetings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) });
+export const summarizeMeeting = (id) => request(`/meetings/${encodeURIComponent(id)}/summarize`, { method: 'POST', body: '{}' });
+export const applyMeetingNotes = (id) => request(`/meetings/${encodeURIComponent(id)}/apply`, { method: 'POST', body: '{}' });
+export const deleteRecordedMeeting = (id) => request(`/meetings/${encodeURIComponent(id)}`, { method: 'DELETE' });

@@ -5,6 +5,7 @@ import { canAccessProject } from '../middleware/project.js';
 import { copySetup } from '../lib/workspaceTemplate.js';
 import { removeProjectAuth } from '../whatsapp.js';
 import { removeInboxMedia } from '../lib/waInbox.js';
+import { removeProjectAssets } from './assets.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -129,7 +130,11 @@ router.delete('/:id', requirePermission('projects.manage'), (req, res) => {
     db.prepare('DELETE FROM custom_fields WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM saved_views WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM duplicate_dismissals WHERE project_id = ?').run(id);
-    db.prepare('DELETE FROM files WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM activities WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM tasks WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM sequence_enrollments WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM sequences WHERE project_id = ?').run(id);
+    for (const t of ['assets', 'asset_sends', 'followup_templates', 'followup_log', 'migration_025_backup', 'meeting_segments', 'meetings']) db.prepare(`DELETE FROM ${t} WHERE project_id = ?`).run(id);
     db.prepare('DELETE FROM projects WHERE id = ?').run(id);
   });
 
@@ -141,6 +146,7 @@ router.delete('/:id', requirePermission('projects.manage'), (req, res) => {
 
   removeProjectAuth(id).catch(() => {});
   removeInboxMedia(id);
+  removeProjectAssets(id);
 
   logAudit('delete', 'project', id, project.name, { by: req.user.id }, null);
   res.json({ ok: true });

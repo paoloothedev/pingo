@@ -3,11 +3,14 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
+import fs from 'fs';
 import { runMigrations } from './migrations/index.js';
 import { ensureDefaultPipeline } from './lib/pipelines.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-export const DB_PATH = process.env.DB_PATH || join(__dirname, 'leaddesk.db');
+// pingo.db; installs from before the rename keep using their existing database file
+const LEGACY_DB = join(__dirname, 'leaddesk.db');
+export const DB_PATH = process.env.DB_PATH || (fs.existsSync(LEGACY_DB) && !fs.existsSync(join(__dirname, 'pingo.db')) ? LEGACY_DB : join(__dirname, 'pingo.db'));
 
 let db;
 

@@ -2,7 +2,7 @@
 // and an account whose permissions don't match one shows as Custom. None include projects.manage, so nobody can leave
 // the workspaces they were given.
 const VIEWER = ['dashboard.view', 'leads.view', 'deals.view', 'campaigns.view', 'broadcast.view', 'templates.view', 'stages.view', 'tags.view', 'whatsapp.view']
-const SALES = [...VIEWER, 'leads.edit', 'leads.verify', 'leads.import', 'deals.edit', 'campaigns.edit', 'campaigns.send', 'templates.edit']
+const SALES = [...VIEWER, 'leads.edit', 'leads.import', 'deals.edit', 'campaigns.edit', 'campaigns.send', 'templates.edit']
 const MANAGER = [...SALES, 'leads.delete', 'deals.delete', 'campaigns.delete', 'broadcast.manage', 'stages.edit', 'tags.edit', 'whatsapp.control', 'settings.view', 'settings.edit']
 const OWNER = [...MANAGER, 'accounts.view', 'accounts.manage']
 

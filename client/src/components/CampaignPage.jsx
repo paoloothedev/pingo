@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Copy, Plus, Trash, PaperPlaneTilt, MagnifyingGlass, PencilSimple, X } from '@phosphor-icons/react'
+import { Copy, Plus, Trash, PaperPlaneTilt, MagnifyingGlass, PencilSimple, X, Sparkle } from '@phosphor-icons/react'
+import AiWriteModal from './AiWriteModal'
+import { EnrollModal } from './Sequences'
 import { getCampaign, updateCampaign, deleteCampaign, addFilteredToCampaign, removeLeadFromCampaign } from '../api'
 import { copyText } from '../clipboard'
 import { canI } from '../permissions'
@@ -17,6 +19,8 @@ export default function CampaignPage({ id, stages, showToast, refresh, goView })
   const [missing, setMissing] = useState(false)
   const [search, setSearch] = useState('')
   const [sending, setSending] = useState(false)
+  const [aiWrite, setAiWrite] = useState(false)
+  const [enrolling, setEnrolling] = useState(false)
   const [adding, setAdding] = useState(false)
   const [pick, setPick] = useState(EMPTY_PICK)
 
@@ -88,6 +92,10 @@ export default function CampaignPage({ id, stages, showToast, refresh, goView })
               <PaperPlaneTilt size={13} weight="fill" /> Send WhatsApp
             </button>
           )}
+          {canI('leads.edit') && c.leads.length > 0 && (
+            <button onClick={() => setAiWrite(true)} className={btn} title="Write a personal first message for each contact (drafts only)"><Sparkle size={13} /> Write messages with AI</button>
+          )}
+          {canI('campaigns.send') && c.leads.length > 0 && <button onClick={() => setEnrolling(true)} className={btn}>Start a sequence</button>}
           {canI('campaigns.edit') && <button onClick={() => setAdding(v => !v)} className={btn}><Plus size={13} weight="bold" /> Add contacts</button>}
           <button onClick={copyPhones} className={btn}><Copy size={13} /> Copy phones</button>
           {canI('campaigns.delete') && <button onClick={remove} className={btn}><Trash size={13} /> Delete</button>}
@@ -173,6 +181,8 @@ export default function CampaignPage({ id, stages, showToast, refresh, goView })
         <WhatsAppSend leads={c.leads} campaignId={c.id} campaignName={c.name} close={() => setSending(false)} showToast={showToast}
           onCreated={(job) => goView(`broadcast/${job.id}`)} />
       )}
+      {enrolling && <EnrollModal leadIds={c.leads.map(l => l.id)} close={() => setEnrolling(false)} showToast={showToast} onDone={load} />}
+      {aiWrite && <AiWriteModal leadIds={c.leads.map(l => l.id)} close={() => setAiWrite(false)} showToast={showToast} onDone={load} />}
     </div>
   )
 }

@@ -32,7 +32,7 @@ export default function Login({ onLogin }) {
       <div className="w-full max-w-sm">
         <div className="flex items-center gap-3 mb-8 justify-center">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.2)]" />
-          <span className="font-semibold text-lg text-zinc-900 dark:text-zinc-100 tracking-tight">LeadDesk</span>
+          <span className="font-semibold text-lg text-zinc-900 dark:text-zinc-100 tracking-tight">Pingo</span>
         </div>
 
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 bg-white dark:bg-zinc-900/50">

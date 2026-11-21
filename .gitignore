@@ -1,4 +1,5 @@
 node_modules/
+server/pingo.db*
 server/leaddesk.db*
 server/public/
 client/dist/
@@ -20,3 +21,7 @@ server/*.db-*
 server/*.db.*
 server/.wwebjs_cache/
 test.csv
+server/assets/
+desktop/stage/
+desktop/dist/
+server/downloads/

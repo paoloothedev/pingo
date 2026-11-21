@@ -24,10 +24,12 @@ import CompanyPage from './components/CompanyPage'
 import GlobalSearch from './components/GlobalSearch'
 import Duplicates from './components/Duplicates'
 import Inbox from './components/Inbox'
-import FileLibrary from './components/FileLibrary'
+import TasksPage from './components/TasksPage'
+import FollowUps from './components/FollowUps'
 import { setCurrentUser, can } from './permissions'
-import { getStats, getStages, getTags, getCampaigns, getSettings, getProjects, setCurrentProjectId, getSetupStatus, getInboxUnread } from './api'
+import { getStats, getStages, getTags, getCampaigns, getSettings, getProjects, setCurrentProjectId, getSetupStatus, getInboxUnread, getTaskCounts, getWaHealth, getFollowupCounts } from './api'
 import SetupWizard from './components/SetupWizard'
+import ForcePasswordChange from './components/ForcePasswordChange'
 import Tour, { tourSeen } from './components/Tour'
 
 const pageVariants = {
@@ -36,9 +38,9 @@ const pageVariants = {
   exit: { opacity: 0, y: -8, transition: { duration: 0.15 } },
 }
 
-const VIEWS = ['dashboard', 'inbox', 'leads', 'deals', 'companies', 'contact', 'company', 'duplicates', 'scraper', 'campaigns', 'broadcast', 'dead', 'files', 'settings', 'import']
+const VIEWS = ['dashboard', 'inbox', 'followups', 'tasks', 'leads', 'deals', 'companies', 'contact', 'company', 'duplicates', 'scraper', 'campaigns', 'broadcast', 'dead', 'settings', 'import']
 // Record pages highlight their list in the sidebar
-const NAV_PARENT = { contact: 'leads', company: 'companies', duplicates: 'leads', broadcast: 'campaigns' }
+const NAV_PARENT = { contact: 'leads', company: 'companies', duplicates: 'leads', broadcast: 'campaigns', dead: 'leads' }
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('darkMode') === 'true')
@@ -89,6 +91,11 @@ export default function App() {
 
   if (!user) {
     return <Login onLogin={setUser} />
+  }
+
+  if (user.must_change_password) {
+    return <ForcePasswordChange user={user} onLogout={handleLogout}
+      onDone={() => setUser(u => ({ ...u, must_change_password: false, default_password: false }))} />
   }
 
   return (
@@ -145,8 +152,11 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
   const [projectError, setProjectError] = useState(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [showCompanies, setShowCompanies] = useState(false)
+  const [showClock, setShowClock] = useState(false)
   const [touring, setTouring] = useState(false)
   const [unreadChats, setUnreadChats] = useState(0)
+  const [dueTasks, setDueTasks] = useState(0)
+  const [dueFollowups, setDueFollowups] = useState(0)
   const toastTimer = useRef(null)
 
   // Derive view from path: /p/:projectId/dashboard → 'dashboard'
@@ -186,6 +196,41 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
   const loadUnread = useCallback(async () => {
     try { setUnreadChats((await getInboxUnread()).chats) } catch {}
   }, [])
+  // Restriction / automatic pause of the WhatsApp number: shown on every page so nobody keeps pushing outreach
+  const [waBlock, setWaBlock] = useState(null)
+  const seesWa = can(user, 'whatsapp.view') || can(user, 'broadcast.view') || can(user, 'campaigns.send')
+  useEffect(() => {
+    if (!seesWa || !projectId) return
+    const load = () => getWaHealth().then(h => setWaBlock(h.restricted_until ? { kind: 'restricted', until: h.restricted_until, reason: h.restricted_reason }
+      : h.paused_until ? { kind: 'paused', until: h.paused_until, reason: h.pause_reason } : null)).catch(() => {})
+    load()
+    const t = setInterval(load, 60000)
+    return () => clearInterval(t)
+  }, [seesWa, projectId, refreshId])
+
+  // Overdue + due-today tasks for the menu badge
+  const seesTasks = can(user, 'leads.view') || can(user, 'deals.view')
+  const loadTaskCounts = useCallback(async () => {
+    try { setDueTasks((await getTaskCounts()).today) } catch {}
+  }, [])
+  // Follow-ups due today, overdue, or waiting for our reply: the menu badge
+  const loadFollowupCounts = useCallback(async () => {
+    try { setDueFollowups((await getFollowupCounts()).total) } catch {}
+  }, [])
+  useEffect(() => {
+    if (!can(user, 'leads.view') || !projectId) return
+    loadFollowupCounts()
+    const t = setInterval(loadFollowupCounts, 60000)
+    return () => clearInterval(t)
+  }, [user, projectId, loadFollowupCounts, refreshId])
+
+  useEffect(() => {
+    if (!seesTasks || !projectId) return
+    loadTaskCounts()
+    const t = setInterval(loadTaskCounts, 60000)
+    return () => clearInterval(t)
+  }, [seesTasks, projectId, loadTaskCounts, refreshId])
+
   useEffect(() => {
     if (!seesInbox) return
     loadUnread()
@@ -250,6 +295,7 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
       try {
         const s = await getSettings()
         setShowCompanies(s.show_companies === '1')
+        setShowClock(s.show_clock === '1')
         if (s.timezone) {
           setTimezone(s.timezone)
           localStorage.setItem('timezone', s.timezone)
@@ -303,6 +349,10 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
     switch (view) {
       case 'dashboard':
         return <Dashboard stats={stats} loadStats={loadStats} refreshId={refreshId} goView={goView} openLeadModal={openLeadModal} />
+      case 'followups':
+        return <FollowUps user={user} goView={goView} showToast={showToast} onCountsChange={() => { loadFollowupCounts(); loadTaskCounts() }} initialTab={recordId} />
+      case 'tasks':
+        return <TasksPage goView={goView} showToast={showToast} onCountsChange={loadTaskCounts} />
       case 'inbox':
         return <Inbox chatId={recordId} user={user} showToast={showToast} goView={goView} onUnreadChange={loadUnread} />
       case 'leads':
@@ -320,7 +370,7 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
       case 'scraper':
         return <GoogleMapsScraper showToast={showToast} refresh={refresh} goView={goView} />
       case 'dead':
-        return <DeadList stages={stages} tags={tags} campaigns={campaigns} refreshId={refreshId} openLeadModal={openLeadModal} showToast={showToast} refresh={refresh} />
+        return <DeadList stages={stages} tags={tags} campaigns={campaigns} refreshId={refreshId} openLeadModal={openLeadModal} showToast={showToast} refresh={refresh} goView={goView} />
       case 'campaigns':
         return recordId
           ? <CampaignPage id={recordId} stages={stages} showToast={showToast} refresh={refresh} goView={goView} />
@@ -329,8 +379,6 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
         return <BroadcastPage id={recordId} showToast={showToast} goView={goView} />
       case 'settings':
         return <Settings user={user} stages={stages} loadStages={loadStages} tags={tags} loadTags={loadTags} refreshId={refreshId} showToast={showToast} refresh={refresh} />
-      case 'files':
-        return <FileLibrary showToast={showToast} user={user} />
       case 'import':
         return <Import showToast={showToast} refresh={refresh} goView={goView} />
       default:
@@ -366,14 +414,25 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
         openSearch={() => setSearchOpen(true)}
         showCompanies={showCompanies}
         unreadChats={unreadChats}
+        dueTasks={dueTasks}
+        dueFollowups={dueFollowups}
         openTour={() => setTouring(true)}
       />
       <Layout sidebarCollapsed={sidebarCollapsed} openMobileMenu={openMobileMenu}>
-        <ClockWidget timezone={timezone} />
+        {showClock && <ClockWidget timezone={timezone} />}
         {user?.default_password && (
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300/60 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
             <span className="flex-1 min-w-[200px]">You are still using the default admin password. Anyone who finds this site can log in.</span>
             <button onClick={() => goView('settings?tab=account')} className="font-medium underline underline-offset-2">Change password</button>
+          </div>
+        )}
+        {waBlock && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-900/20 px-3 py-2 text-xs text-red-800 dark:text-red-300">
+            <span className="flex-1 min-w-[200px]" dir="auto">
+              <span className="font-semibold">{waBlock.kind === 'restricted' ? 'WhatsApp restricted this number.' : 'WhatsApp outreach is paused.'}</span>{' '}
+              {waBlock.reason}. No broadcasts, sequences or first messages until {new Date(waBlock.until).toLocaleString()}; replies to people who wrote in the last 24 h still work.
+            </span>
+            <button onClick={() => goView('settings?tab=whatsapp')} className="font-medium underline underline-offset-2">Details</button>
           </div>
         )}
         <AnimatePresence mode="wait">

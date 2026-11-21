@@ -19,8 +19,6 @@ test.csv
 # Not needed at runtime
 .git
 .github
-.agents
-.claude
 .mimocode
 server/test
 scripts

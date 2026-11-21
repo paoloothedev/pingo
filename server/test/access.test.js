@@ -44,7 +44,6 @@ test('permissions are enforced per action', async () => {
   const editor = (await makeUser(admin, 'editor', ['leads.view', 'leads.edit'], [A])).c.as(A);
   const lead = (await editor.post('/leads', { name: 'y', phone: '201000000022' })).body.id;
   assert.ok(lead);
-  assert.equal((await editor.post('/leads/bulk', { ids: [lead], action: 'verify' })).status, 403);
   assert.equal((await editor.post('/leads/bulk', { ids: [lead], action: 'delete' })).status, 403);
 });
 

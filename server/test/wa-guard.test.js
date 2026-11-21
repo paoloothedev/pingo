@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaddesk-waguard-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-waguard-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
 process.env.WA_AUTH_DIR = path.join(tmp, 'wa');
 process.env.GMAPS_JOBS_FILE = path.join(tmp, 'jobs.json');
@@ -23,7 +23,7 @@ before(async () => {
   db.prepare(`INSERT INTO leads (id, name, phone, phone_valid, stage_id, created_at, project_id) VALUES (?, 'Guard', ?, 1, ?, ?, ?)`)
     .run(leadId, '+966 50 000 0000', stage, Date.now(), pid);
   // Always-open window, no warm-up, so the tests don't depend on the clock
-  G.saveLimits(pid, { windowStartHour: 0, windowEndHour: 24, blockFridayMorning: false, warmup: false });
+  G.saveLimits(pid, { windowStartHour: 0, windowEndHour: 24, blockFridayMorning: false, fridayOffKsa: false, warmup: false });
 });
 after(() => { db?.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
@@ -63,6 +63,8 @@ test('per-minute cap makes the gate wait', () => {
 });
 
 test('new-chat daily cap and warm-up day 0', () => {
+  // The first messages sent above count: move them out of the last hour so only the daily cap is tested here
+  db.prepare('UPDATE wa_sends SET sent_at = sent_at - 2 * 3600 * 1000 WHERE project_id = ?').run(pid);
   G.saveLimits(pid, { maxMessagesPerMinute: 10, maxNewChatsPerDay: 1 });
   const g = G.gate(pid, { phone: '201000000077', newChat: true });
   assert.equal(g.ok, false);
@@ -101,8 +103,87 @@ test('failed connection attempts before a number is linked do not hurt its healt
   const h = G.healthStatus(other);
   assert.equal(h.score, 0);
   assert.equal(h.paused_until, null);
-  G._onEvent({ projectId: other, type: 'close', intentional: false, linked: true, reason: 'Connection Failure' });
-  assert.ok(G.healthStatus(other).score > 0, 'a linked number still counts disconnects');
+  G._onEvent({ projectId: other, type: 'close', intentional: false, linked: true, loggedOut: true, reason: 'status 401' });
+  assert.ok(G.healthStatus(other).score > 0, 'a linked number still counts real failures');
+});
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function freshNumber(id) {
+  db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)").run(id, id, Date.now());
+  G._onEvent({ projectId: id, type: 'open', phone: '201000000555' });
+}
+const drop = (projectId, extra = {}) => G._onEvent({ projectId, type: 'close', intentional: false, linked: true, reason: 'Stream Errored (ack)', statusCode: 500, ...extra });
+
+test('a drop that reconnects within the grace period costs nothing and is logged as reconnected', async () => {
+  const ws = 'proj_reconnect_ok';
+  freshNumber(ws);
+  G._setReconnectGraceMs(80);
+  drop(ws);
+  drop(ws, { reason: 'Restart required', statusCode: 515 });
+  G._onEvent({ projectId: ws, type: 'open', phone: '201000000555' });
+  await sleep(150);
+  const h = G.healthStatus(ws);
+  assert.equal(h.score, 0);
+  assert.equal(h.paused_until, null);
+  assert.ok(h.events.some(e => e.type === 'reconnected' && e.points === 0));
+  assert.ok(!h.events.some(e => e.type === 'disconnect'));
+});
+
+test('an outage counts once when the reconnect fails, however many retries it takes', async () => {
+  const ws = 'proj_reconnect_fail';
+  freshNumber(ws);
+  G._setReconnectGraceMs(60);
+  for (let i = 0; i < 15; i++) drop(ws, { reason: 'Connection Terminated', statusCode: 428 });
+  await sleep(120);
+  for (let i = 0; i < 5; i++) drop(ws, { reason: 'Connection Terminated', statusCode: 428 });
+  await sleep(120);
+  const h = G.healthStatus(ws);
+  assert.equal(h.events.filter(e => e.type === 'disconnect').length, 1);
+  assert.equal(h.score, 15);
+  assert.match(h.events.find(e => e.type === 'disconnect').detail, /not reconnected/);
+  G._onEvent({ projectId: ws, type: 'close', intentional: true, linked: true, reason: 'shutdown' });
+  await sleep(120);
+  assert.equal(G.healthStatus(ws).events.filter(e => e.type === 'disconnect').length, 1, 'an intentional close cancels the pending outage');
+});
+
+test('this server being offline (DNS down, clock not set) adds no health points', async () => {
+  const ws = 'proj_reconnect_local';
+  freshNumber(ws);
+  G._setReconnectGraceMs(40);
+  for (let round = 0; round < 3; round++) {
+    for (let i = 0; i < 10; i++) drop(ws, { reason: 'WebSocket Error (getaddrinfo EAI_AGAIN web.whatsapp.com)', statusCode: 408 });
+    await sleep(80);
+  }
+  drop(ws, { reason: 'WebSocket Error (certificate is not yet valid)', statusCode: 500 });
+  let h = G.healthStatus(ws);
+  assert.equal(h.score, 0);
+  assert.equal(h.paused_until, null);
+  assert.equal(h.events.filter(e => e.type === 'disconnect').length, 0);
+  assert.equal(h.events.filter(e => e.type === 'offline').length, 1, 'one outage, one entry');
+  G._onEvent({ projectId: ws, type: 'open', phone: '201000000555' });
+  h = G.healthStatus(ws);
+  assert.equal(h.events.filter(e => e.type === 'reconnected').length, 0);
+  assert.equal(G.isLocalFailure('Connection Terminated'), false);
+  assert.equal(G.clockLooksWrong(Date.UTC(1980, 0, 1)), true);
+  assert.equal(G.clockLooksWrong(), false);
+  G._setReconnectGraceMs(2 * 60 * 1000);
+});
+
+test('conflicts and a flapping connection still count', async () => {
+  const ws = 'proj_reconnect_conflict';
+  freshNumber(ws);
+  G._setReconnectGraceMs(5000);
+  G._onEvent({ projectId: ws, type: 'close', intentional: false, linked: true, conflict: true, statusCode: 440, reason: 'Stream Errored (conflict)' });
+  assert.equal(G.healthStatus(ws).score, 15);
+  for (let i = 0; i < 6; i++) {
+    drop(ws);
+    G._onEvent({ projectId: ws, type: 'open', phone: '201000000555' });
+  }
+  const h = G.healthStatus(ws);
+  assert.equal(h.events.filter(e => e.type === 'reconnected').length, 6);
+  assert.ok(h.events.some(e => e.type === 'disconnect' && /unstable/.test(e.detail)));
+  assert.equal(h.score, 30);
+  G._setReconnectGraceMs(2 * 60 * 1000);
 });
 
 test('a number is remembered: relinking restores it, a new one starts fresh, limits follow the number', () => {

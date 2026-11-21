@@ -8,7 +8,8 @@ import { onWaEvent } from '../whatsapp.js';
 import {
   normalizeLimits, currentHealthScore, healthLevel, healthMultiplier, dailyNewChatLimit, warmupNewChatLimit,
   HEALTH_POINTS, HARD_STOP_SCORE, HARD_STOP_MS, REDUCED_AFTER_STOP_MS, inSendingWindow, nextWindowStart,
-  phoneTimezone, contactCadence, isOptOutReply, normalizeText, daysSince,
+  phoneTimezone, contactCadence, isOptOutReply, normalizeText, daysSince, isRestricted, isComplaintReply,
+  RESTRICTION_MS, REWARM_MS, AUTO_PAUSE_MS, REPLY_WINDOW_MS, RESTRICTED_REPLIES_PER_HOUR, REWARM_LIMIT,
 } from './waRules.js';
 
 const MIN = 60 * 1000;
@@ -76,7 +77,8 @@ export function addHealthEvent(projectId, type, detail = null, points = HEALTH_P
   return score;
 }
 
-const NUMBER_STATE = ['warmup_started_at', 'last_active_at', 'health_score', 'health_at', 'paused_until', 'reduced_until', 'alert', 'reply_check_at', 'delivery_check_at'];
+const NUMBER_STATE = ['warmup_started_at', 'last_active_at', 'health_score', 'health_at', 'paused_until', 'reduced_until', 'alert', 'reply_check_at', 'delivery_check_at',
+  'restricted_until', 'restricted_reason', 'rewarm_until', 'pause_reason'];
 
 function saveNumberProfile(projectId, now) {
   const n = getNumber(projectId);
@@ -216,37 +218,85 @@ export function counts(projectId, now = Date.now()) {
     sentToday: q(`SELECT COUNT(*) AS n FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND sent_at >= ?`, startOfToday(now)).n,
     newChatsToday: q(`SELECT COUNT(DISTINCT phone) AS n FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1
       AND sent_at >= ?`, startOfToday(now)).n,
+    newChatsLastHour: q(`SELECT COUNT(DISTINCT phone) AS n FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1 AND sent_at > ?`, now - HOUR).n,
+    oldestNewChatInHour: q(`SELECT MIN(sent_at) AS t FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1 AND sent_at > ?`, now - HOUR).t,
+    lastNewChatAt: q(`SELECT MAX(sent_at) AS t FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1`).t,
   };
 }
 
-// Reply rate over the last 50 new chats older than 6 h; delivery rate over the last 100 messages older than 15 min.
+// Reply rate over the last 50 new chats older than 24 h; delivery over the last 30 new chats older than 30 min (first
+// messages to strangers are what WhatsApp judges); plus all messages for the dashboard.
 export function rates(projectId, now = Date.now()) {
   const db = getDB();
   const { sql: mine, args } = senderFilter(projectId);
   const chats = db.prepare(`SELECT phone, MAX(replied_at IS NOT NULL) AS replied FROM wa_sends
     WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1 AND sent_at < ? GROUP BY phone ORDER BY MAX(sent_at) DESC LIMIT 50`)
-    .all(projectId, ...args, now - 6 * HOUR);
+    .all(projectId, ...args, now - DAY);
+  const firsts = db.prepare(`SELECT delivered_at FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1 AND sent_at < ?
+    ORDER BY sent_at DESC LIMIT 30`).all(projectId, ...args, now - 30 * MIN);
   const msgs = db.prepare(`SELECT delivered_at FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND sent_at < ?
     ORDER BY sent_at DESC LIMIT 100`).all(projectId, ...args, now - 15 * MIN);
+  const rate = (rows, key) => rows.length ? rows.filter(r => r[key]).length / rows.length : null;
   return {
-    replySample: chats.length,
-    replyRate: chats.length ? chats.filter(c => c.replied).length / chats.length : null,
-    deliverySample: msgs.length,
-    deliveryRate: msgs.length ? msgs.filter(m => m.delivered_at).length / msgs.length : null,
+    replySample: chats.length, replyRate: rate(chats, 'replied'),
+    newChatDeliverySample: firsts.length, newChatDeliveryRate: rate(firsts, 'delivered_at'),
+    deliverySample: msgs.length, deliveryRate: rate(msgs, 'delivered_at'),
   };
 }
 
-// Low reply / delivery rate penalties — at most once per 24 h / 6 h so one bad batch isn't counted repeatedly.
+// Stops all outreach (first messages, follow-ups, broadcasts, sequences) for `ms`; replies to people who wrote in the
+// last 24 h still work. Never shortens an existing pause.
+export function pauseOutreach(projectId, reason, { ms = AUTO_PAUSE_MS, now = Date.now(), type = 'auto_pause' } = {}) {
+  const n = getNumber(projectId);
+  const until = Math.max(n.paused_until || 0, now + ms);
+  getDB().prepare('UPDATE wa_number SET paused_until = ?, pause_reason = ?, alert = ? WHERE project_id = ?')
+    .run(until, reason, `Outreach paused until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${reason}`, projectId);
+  getDB().prepare('INSERT INTO wa_events (project_id, type, points, detail, at, sender_phone) VALUES (?, ?, 0, ?, ?, ?)').run(projectId, type, reason, now, n.phone);
+  return until;
+}
+
+// WhatsApp restricted or logged out the number: block all outreach for 24 h (or until the user clears it), then a week of
+// at most REWARM_LIMIT new chats a day.
+export function restrictNumber(projectId, reason, now = Date.now()) {
+  const n = getNumber(projectId);
+  const until = Math.max(n.restricted_until || 0, now + RESTRICTION_MS);
+  getDB().prepare('UPDATE wa_number SET restricted_until = ?, restricted_reason = ?, rewarm_until = ?, alert = ? WHERE project_id = ?')
+    .run(until, String(reason || 'Restricted by WhatsApp').slice(0, 300), until + REWARM_MS,
+      `WhatsApp restricted this number (${reason}). All outreach is blocked for 24 h; you can still reply to people who wrote in the last 24 h.`, projectId);
+  addHealthEvent(projectId, 'restricted', reason, undefined, now);
+  return until;
+}
+
+// The user says the restriction is over (it is lifted on WhatsApp's side). The reduced week still applies.
+export function clearRestriction(projectId, now = Date.now()) {
+  const n = getNumber(projectId);
+  getDB().prepare('UPDATE wa_number SET restricted_until = NULL, rewarm_until = MAX(COALESCE(rewarm_until, 0), ?), alert = NULL WHERE project_id = ?')
+    .run(now + REWARM_MS, projectId);
+  getDB().prepare("INSERT INTO wa_events (project_id, type, points, detail, at, sender_phone) VALUES (?, 'restriction_cleared', 0, ?, ?, ?)")
+    .run(projectId, `Cleared by the user; at most ${REWARM_LIMIT} new chats a day for 7 days`, now, n.phone);
+}
+
+export function resumeOutreach(projectId, now = Date.now()) {
+  const n = getNumber(projectId);
+  getDB().prepare('UPDATE wa_number SET paused_until = NULL, pause_reason = NULL, alert = NULL WHERE project_id = ?').run(projectId);
+  getDB().prepare("INSERT INTO wa_events (project_id, type, points, detail, at, sender_phone) VALUES (?, 'pause_cleared', 0, 'Resumed by the user', ?, ?)").run(projectId, now, n.phone);
+}
+
+// Health penalties, and a 48 h pause when first messages stop arriving or nobody answers. At most once a day each.
 export function checkRates(projectId, now = Date.now()) {
   const n = getNumber(projectId);
   const r = rates(projectId, now);
   const db = getDB();
-  if (r.replySample >= 20 && r.replyRate < 0.1 && !(n.reply_check_at > now - DAY)) {
-    addHealthEvent(projectId, 'low_reply_rate', `${Math.round(r.replyRate * 100)}% replies over the last ${r.replySample} new chats`, undefined, now);
+  if (r.replySample >= 30 && r.replyRate < 0.1 && !(n.reply_check_at > now - DAY)) {
+    const why = `${Math.round(r.replyRate * 100)}% replies over the last ${r.replySample} new chats (under 10 %)`;
+    addHealthEvent(projectId, 'low_reply_rate', why, undefined, now);
+    pauseOutreach(projectId, why, { now });
     db.prepare('UPDATE wa_number SET reply_check_at = ? WHERE project_id = ?').run(now, projectId);
   }
-  if (r.deliverySample >= 20 && r.deliveryRate < 0.85 && !(n.delivery_check_at > now - 6 * HOUR)) {
-    addHealthEvent(projectId, 'low_delivery_rate', `${Math.round(r.deliveryRate * 100)}% delivered over the last ${r.deliverySample} messages`, undefined, now);
+  if (r.newChatDeliverySample >= 20 && r.newChatDeliveryRate < 0.75 && !(n.delivery_check_at > now - DAY)) {
+    const why = `${Math.round(r.newChatDeliveryRate * 100)}% of the last ${r.newChatDeliverySample} first messages were delivered (under 75 %)`;
+    addHealthEvent(projectId, 'low_delivery_rate', why, undefined, now);
+    pauseOutreach(projectId, why, { now });
     db.prepare('UPDATE wa_number SET delivery_check_at = ? WHERE project_id = ?').run(now, projectId);
   }
 }
@@ -257,7 +307,9 @@ export function checkRates(projectId, now = Date.now()) {
 export function gate(projectId, { phone, newChat, now = Date.now() }) {
   const limits = getLimits(projectId);
   const n = getNumber(projectId);
-  if (n.paused_until > now) return { ok: false, waitMs: n.paused_until - now, reason: 'Health hard stop (48 h)' };
+  if (clockLooksWrong(now)) return { ok: false, waitMs: MIN, code: 'clock', reason: 'The server clock is not set yet (it just restarted): waiting for it before sending' };
+  if (isRestricted(n, now)) return { ok: false, waitMs: n.restricted_until - now, code: 'restricted', reason: `Number restricted by WhatsApp: ${n.restricted_reason || 'restricted'}` };
+  if (n.paused_until > now) return { ok: false, waitMs: n.paused_until - now, code: 'paused', reason: `Outreach paused: ${n.pause_reason || 'health hard stop (48 h)'}` };
 
   const tz = phoneTimezone(phone, workspaceTimezone(projectId));
   if (!inSendingWindow(now, tz, limits)) {
@@ -271,11 +323,18 @@ export function gate(projectId, { phone, newChat, now = Date.now() }) {
     return { ok: false, waitMs: Math.max(30000, c.oldestInHour + HOUR - now + 1000), reason: `Hourly limit (${limits.maxMessagesPerHour})` };
   }
   if (newChat) {
+    if (c.newChatsLastHour >= limits.maxNewChatsPerHour) {
+      return { ok: false, waitMs: Math.max(60000, c.oldestNewChatInHour + HOUR - now + 1000), reason: `New chats per hour (${limits.maxNewChatsPerHour})` };
+    }
+    if (c.lastNewChatAt && now - c.lastNewChatAt < limits.newChatGapMinSec * 1000) {
+      return { ok: false, waitMs: c.lastNewChatAt + limits.newChatGapMinSec * 1000 - now + 1000, reason: `At least ${Math.round(limits.newChatGapMinSec / 60)} min between first messages` };
+    }
     const cap = dailyNewChatLimit(n, limits, now);
     if (c.newChatsToday >= cap) {
       const tomorrow = startOfToday(now) + DAY + 5 * MIN;
       const reason = cap === 0
         ? (limits.warmup && daysSince(n.warmup_started_at, now) < 1 ? 'Warm-up: no new chats in the first 24 h after connecting' : 'New chats paused by health score')
+        : n.rewarm_until > now && cap <= REWARM_LIMIT ? `After a restriction: at most ${cap} new chats a day until ${new Date(n.rewarm_until).toISOString().slice(0, 10)} (${c.newChatsToday}/${cap})`
         : `Daily new-chat limit reached (${c.newChatsToday}/${cap})`;
       return { ok: false, waitMs: tomorrow - now, reason };
     }
@@ -283,14 +342,36 @@ export function gate(projectId, { phone, newChat, now = Date.now() }) {
   return { ok: true, limits, tz };
 }
 
-// Answering someone who wrote to us: sending hours and new-chat limits don't apply, but a hard stop and the per-minute
-// limit do. It still counts towards the number's totals (recordSent).
-export function replyGate(projectId, now = Date.now()) {
+// A person reading and typing an answer: 20–90 s before a reply goes out while the number is restricted or paused.
+let REPLY_DELAY_MS = [20000, 90000];
+
+// Whether this person wrote to us within `windowMs` (any of their chats, or a reply recorded on a send).
+export function contactWroteRecently(projectId, { phone, leadId, now = Date.now(), windowMs = REPLY_WINDOW_MS }) {
+  const db = getDB();
+  const p = digits(phone);
+  const since = now - windowMs;
+  if (p && db.prepare('SELECT 1 FROM wa_sends WHERE project_id = ? AND phone = ? AND replied_at > ? LIMIT 1').get(projectId, p, since)) return true;
+  return !!db.prepare(`SELECT 1 FROM wa_inbox_messages m JOIN wa_inbox_chats c ON c.id = m.chat_id AND c.project_id = m.project_id
+    WHERE m.project_id = ? AND m.direction = 'in' AND m.at > ? AND (c.phone = ? OR (? IS NOT NULL AND c.lead_id = ?)) LIMIT 1`)
+    .get(projectId, since, p || '-', leadId || null, leadId || null);
+}
+
+// Answering someone who wrote to us: sending hours and new-chat limits don't apply. While the number is restricted or
+// paused, only people who wrote in the last 24 h can be answered, at most RESTRICTED_REPLIES_PER_HOUR an hour, after a
+// human-like pause (delayMs). It still counts towards the number's totals (recordSent).
+export function replyGate(projectId, { phone, leadId, now = Date.now() } = {}) {
   const limits = getLimits(projectId);
   const n = getNumber(projectId);
-  if (n.paused_until > now) return { ok: false, reason: 'WhatsApp sending is stopped for this number to protect it (health hard stop). See Settings → WhatsApp.' };
-  if (counts(projectId, now).lastMinute >= limits.maxMessagesPerMinute) return { ok: false, reason: `Too fast: limit is ${limits.maxMessagesPerMinute} messages a minute. Try again in a moment.` };
-  return { ok: true };
+  const c = counts(projectId, now);
+  if (c.lastMinute >= limits.maxMessagesPerMinute) return { ok: false, reason: `Too fast: limit is ${limits.maxMessagesPerMinute} messages a minute. Try again in a moment.` };
+  const careful = isRestricted(n, now) || n.paused_until > now;
+  if (!careful) return { ok: true, delayMs: 0 };
+  const state = isRestricted(n, now) ? 'restricted by WhatsApp' : 'paused';
+  if (!contactWroteRecently(projectId, { phone, leadId, now })) {
+    return { ok: false, reason: `This number is ${state}: you can only answer people who wrote to you in the last 24 h.` };
+  }
+  if (c.lastHour >= RESTRICTED_REPLIES_PER_HOUR) return { ok: false, reason: `This number is ${state}: at most ${RESTRICTED_REPLIES_PER_HOUR} replies an hour. Try again later.` };
+  return { ok: true, delayMs: Math.round(REPLY_DELAY_MS[0] + Math.random() * (REPLY_DELAY_MS[1] - REPLY_DELAY_MS[0])) };
 }
 
 // Contact-level rules: { ok: true, newChat } or { ok: false, reason } (the contact is skipped, not retried).
@@ -302,6 +383,8 @@ export function contactCheck(projectId, { leadId, phone, now = Date.now() }) {
     if (lead?.do_not_contact) return { ok: false, code: 'dnc', reason: 'Do not contact (opted out)' };
   }
   const h = contactHistory(projectId, phone, now);
+  // They wrote to us recently: answering is a conversation, not another cold touch
+  if (contactWroteRecently(projectId, { phone, leadId, now })) return { ok: true, newChat: false, conversation: true };
   const cad = contactCadence(h, limits, now);
   if (!cad.ok) return cad;
   return { ok: true, newChat: isNewChat(projectId, phone) };
@@ -321,9 +404,13 @@ export function healthStatus(projectId, now = Date.now()) {
   return {
     phone: n.phone || null,
     score: Math.round(score),
-    level: n.paused_until > now ? 'stopped' : lvl.level,
+    level: isRestricted(n, now) ? 'restricted' : n.paused_until > now ? 'stopped' : lvl.level,
     multiplier: healthMultiplier(n, now),
     paused_until: n.paused_until > now ? n.paused_until : null,
+    pause_reason: n.paused_until > now ? n.pause_reason || 'Health hard stop' : null,
+    restricted_until: isRestricted(n, now) ? n.restricted_until : null,
+    restricted_reason: isRestricted(n, now) ? n.restricted_reason : null,
+    rewarm_until: n.rewarm_until > now ? n.rewarm_until : null,
     reduced_until: n.reduced_until > now ? n.reduced_until : null,
     alert: n.alert || null,
     warmup: {
@@ -336,6 +423,8 @@ export function healthStatus(projectId, now = Date.now()) {
     today: { sent: c.sentToday, new_chats: c.newChatsToday, new_chat_limit: dailyNewChatLimit(n, limits, now) },
     last_hour: c.lastHour,
     hour_limit: limits.maxMessagesPerHour,
+    new_chats_last_hour: c.newChatsLastHour, new_chat_hour_limit: limits.maxNewChatsPerHour,
+    new_chat_delivery_rate: r.newChatDeliveryRate, new_chat_delivery_sample: r.newChatDeliverySample,
     reply_rate: r.replyRate, reply_sample: r.replySample,
     delivery_rate: r.deliveryRate, delivery_sample: r.deliverySample,
     window: { open_now_workspace_tz: inSendingWindow(now, workspaceTimezone(projectId), limits), start: limits.windowStartHour, end: limits.windowEndHour },
@@ -351,13 +440,96 @@ function onIncoming(projectId, phone, text, now = Date.now()) {
   if (!p) return;
   markActive(projectId, now);
   db.prepare('UPDATE wa_sends SET replied_at = ? WHERE project_id = ? AND phone = ? AND replied_at IS NULL').run(now, projectId, p);
-  if (!isOptOutReply(text)) return;
+  const complaint = isComplaintReply(text);
+  if (complaint) pauseOutreach(projectId, `+${p} complained: "${String(text).slice(0, 60)}"`, { now, type: 'complaint' });
+  if (!complaint && !isOptOutReply(text)) return;
   const ids = new Set(db.prepare('SELECT DISTINCT lead_id FROM wa_sends WHERE project_id = ? AND phone = ? AND lead_id IS NOT NULL').all(projectId, p).map(r => r.lead_id));
   if (!ids.size) return;
   const upd = db.prepare('UPDATE leads SET do_not_contact = 1, updated_at = ? WHERE id = ? AND project_id = ?');
   for (const id of ids) upd.run(now, id, projectId);
   db.prepare('INSERT INTO wa_events (project_id, type, points, detail, at) VALUES (?, ?, 0, ?, ?)')
     .run(projectId, 'opt_out', `${p} replied "${String(text).slice(0, 40)}" → do not contact`, now);
+}
+
+// ── Disconnects ─────────────────────────────────────────────────
+// WhatsApp Web sockets drop routinely (server stream resets, 515 restart required, 428, network blips) and reconnect
+// on their own within seconds; that says nothing about the number's standing. Only real failures add health points:
+// a logout, a session conflict (440), a reconnect that doesn't succeed within RECONNECT_GRACE_MS (counted once per
+// outage, not once per retry), or a connection that keeps flapping (UNSTABLE_RECONNECTS recovered drops in an hour).
+let RECONNECT_GRACE_MS = 2 * MIN;
+const UNSTABLE_RECONNECTS = 6;
+const pending = new Map(); // projectId -> { since, reason, timer }
+
+function clearPending(projectId) {
+  const p = pending.get(projectId);
+  if (p?.timer) clearTimeout(p.timer);
+  pending.delete(projectId);
+}
+
+function countDisconnect(projectId, detail, now = Date.now()) {
+  addHealthEvent(projectId, 'disconnect', detail, undefined, now);
+  const recent = getDB().prepare("SELECT COUNT(*) AS n FROM wa_events WHERE project_id = ? AND type = 'disconnect' AND at > ? AND at <= ?")
+    .get(projectId, now - HOUR, now).n;
+  if (recent >= 3) getDB().prepare('UPDATE wa_number SET alert = ? WHERE project_id = ?').run(`${recent} disconnects in the last hour.`, projectId);
+}
+
+// Failures on this machine's side (no network, DNS down, clock not set after a reboot) say nothing about the number:
+// they are logged once per outage with 0 points instead of adding health points every retry.
+const LOCAL_FAILURE = /EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ENETDOWN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|certificate is not yet valid|certificate has expired|getaddrinfo/i;
+export const isLocalFailure = (reason) => LOCAL_FAILURE.test(String(reason || ''));
+// A device without a battery-backed clock boots at 1970/1980 until NTP syncs. Nothing is recorded with such a time:
+// "in the last hour" would then cover every event ever saved.
+const CLOCK_FLOOR = Date.UTC(2025, 0, 1);
+export const clockLooksWrong = (now = Date.now()) => now < CLOCK_FLOOR;
+
+function onUnexpectedClose(e) {
+  if (clockLooksWrong()) return;
+  if (e.loggedOut || e.statusCode === 403) {
+    // WhatsApp ending the session itself is how restrictions and bans show up: stop all outreach
+    clearPending(e.projectId);
+    if (e.loggedOut) setAutoConnect(e.projectId, false);
+    restrictNumber(e.projectId, e.loggedOut ? `logged out by WhatsApp (${e.reason || 'status 401'})` : `refused by WhatsApp (403: ${e.reason || 'forbidden'})`);
+    return countDisconnect(e.projectId, `${e.loggedOut ? 'Logged out' : 'Forbidden'}: ${e.reason || e.statusCode}`);
+  }
+  if (e.conflict) {
+    clearPending(e.projectId);
+    return countDisconnect(e.projectId, `Session replaced by another client (440 conflict): ${e.reason || ''}`.trim());
+  }
+  const p = pending.get(e.projectId);
+  if (p) { // still the same outage: retries don't add points, but a WhatsApp-side reason replaces a local one
+    if (p.local && !isLocalFailure(e.reason)) { p.local = false; p.reason = e.reason || p.reason; }
+    return;
+  }
+  const since = Date.now();
+  const entry = { since, reason: e.reason || 'Disconnected', local: isLocalFailure(e.reason), counted: false, timer: null };
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    entry.counted = true; // the outage stays pending (and is not counted again) until the socket opens
+    try {
+      if (clockLooksWrong()) return;
+      const detail = `${entry.reason} — not reconnected within ${Math.round(RECONNECT_GRACE_MS / 1000)} s`;
+      if (entry.local) addHealthEvent(e.projectId, 'offline', `${detail} (this server is offline; not counted)`, 0);
+      else countDisconnect(e.projectId, detail);
+    } catch (err) { console.error('[wa-guard]', err.message); }
+  }, RECONNECT_GRACE_MS);
+  entry.timer.unref?.();
+  pending.set(e.projectId, entry);
+}
+
+function onReconnected(projectId, now = Date.now()) {
+  const p = pending.get(projectId);
+  if (!p) return;
+  clearPending(projectId);
+  if (clockLooksWrong(now)) return;
+  // A long outage was already logged when the grace period ran out; a local one isn't a drop of the number
+  if (p.counted || p.local) return;
+  const db = getDB();
+  const n = getNumber(projectId);
+  db.prepare('INSERT INTO wa_events (project_id, type, points, detail, at, sender_phone) VALUES (?, ?, 0, ?, ?, ?)')
+    .run(projectId, 'reconnected', `${p.reason} — reconnected after ${Math.max(1, Math.round((now - p.since) / 1000))} s (not counted)`, now, n.phone);
+  const recovered = db.prepare("SELECT COUNT(*) AS n FROM wa_events WHERE project_id = ? AND type = 'reconnected' AND at > ?").get(projectId, now - HOUR).n;
+  const flagged = db.prepare("SELECT 1 FROM wa_events WHERE project_id = ? AND type = 'disconnect' AND detail LIKE 'Connection unstable%' AND at > ?").get(projectId, now - HOUR);
+  if (recovered >= UNSTABLE_RECONNECTS && !flagged) countDisconnect(projectId, `Connection unstable: ${recovered} drops in the last hour`, now);
 }
 
 let initialised = false;
@@ -373,18 +545,20 @@ function onEvent(e) {
       if (e.type === 'open') {
         linkNumber(e.projectId, e.phone);
         setAutoConnect(e.projectId, true);
+        onReconnected(e.projectId);
       } else if (e.type === 'logout') {
+        clearPending(e.projectId);
         setAutoConnect(e.projectId, false);
+      } else if (e.type === 'close' && e.intentional) {
+        clearPending(e.projectId); // the user disconnected or the server is shutting down
       } else if (e.type === 'close' && e.linked === false) {
         // Connection attempts before a number is linked don't count against its health
       } else if (e.type === 'close' && e.restricted) {
-        addHealthEvent(e.projectId, 'restricted', e.reason || null);
+        restrictNumber(e.projectId, e.reason || 'restricted');
+      } else if (e.type === 'restriction_notice') {
+        restrictNumber(e.projectId, `notice from WhatsApp: ${String(e.text || '').slice(0, 120)}`);
       } else if (e.type === 'close' && !e.intentional) {
-        if (e.loggedOut) setAutoConnect(e.projectId, false);
-        addHealthEvent(e.projectId, 'disconnect', e.reason || null);
-        const recent = db.prepare("SELECT COUNT(*) AS n FROM wa_events WHERE project_id = ? AND type = 'disconnect' AND at > ?")
-          .get(e.projectId, Date.now() - HOUR).n;
-        if (recent >= 3) db.prepare('UPDATE wa_number SET alert = ? WHERE project_id = ?').run(`${recent} disconnects in the last hour.`, e.projectId);
+        onUnexpectedClose(e);
       } else if (e.type === 'ack' && e.id) {
         if (e.status >= 3) db.prepare('UPDATE wa_sends SET delivered_at = COALESCE(delivered_at, ?) WHERE wa_msg_id = ? AND project_id = ?').run(Date.now(), e.id, e.projectId);
         else if (e.status === 0) addHealthEvent(e.projectId, 'send_failed', 'Message rejected (error ack)');
@@ -399,3 +573,5 @@ function onEvent(e) {
 // For tests: run the incoming-message / connection-event paths without a socket.
 export const _onIncoming = onIncoming;
 export const _onEvent = onEvent;
+export const _setReconnectGraceMs = (ms) => { RECONNECT_GRACE_MS = ms; };
+export const _setReplyDelayMs = (range) => { REPLY_DELAY_MS = range; };

@@ -1,4 +1,4 @@
-// 012 — per-contact outreach message draft (written by hand or by Claude over MCP, copied by the user)
+// 012 — per-contact outreach message draft (written by hand or by an AI assistant over MCP, copied by the user)
 // and personal access tokens for the MCP endpoint. Tokens belong to an account, not a workspace; only the
 // sha256 of the token is stored.
 export const id = '012-contact-message';

@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useCallback } from 'react'
 import { X } from '@phosphor-icons/react'
 
-const SEEN_KEY = 'leaddesk_tour_done'
+const SEEN_KEY = 'pingo_tour_done'
 
 export function tourSeen() {
   try { return localStorage.getItem(SEEN_KEY) === '1' } catch { return true }
@@ -12,12 +12,12 @@ function markSeen() {
 }
 
 const STEPS = [
-  { title: 'Welcome to LeadDesk', body: "Find businesses, message them safely on WhatsApp, and see who replies. Here's how it fits together." },
+  { title: 'Welcome to Pingo', body: "Find businesses, message them safely on WhatsApp, and see who replies. Here's how it fits together." },
   { target: 'scraper', title: '1. Find businesses', body: 'Search Google Maps by keyword and area. Results can go straight into your contacts.' },
-  { target: 'leads', title: '2. Review your contacts', body: "Filter by business type or tag. Mark a contact Verified once you've checked it's a good target. Each contact can also hold a personal message." },
+  { target: 'leads', title: '2. Review your contacts', body: "Each contact gets a score from its Google rating, reviews, website and WhatsApp status. Sort by score and filter by Ready to contact to find the best ones." },
   { target: 'campaigns', title: '3. Send and track', body: 'Group contacts into a campaign, then send or schedule a WhatsApp broadcast. Open any broadcast to see who got it and who replied.' },
   { target: 'inbox', title: '4. Talk to people', body: 'Every WhatsApp message, in and out, lands in the Inbox. Reply from here, assign a chat to a teammate, and mark it done.' },
-  { target: 'settings', title: '5. Connect WhatsApp', body: 'Link your number under Settings → WhatsApp. New numbers warm up slowly to protect them from bans. Team members and the Claude connection are here too.' },
+  { target: 'settings', title: '5. Connect WhatsApp', body: 'Link your number under Settings → WhatsApp. New numbers warm up slowly to protect them from bans. Team members, AI settings and AI assistant connections are here too.' },
   { title: "You're all set", body: 'Start with the Maps Scraper. You can replay this from "Take the tour" at the bottom of the menu.' },
 ]
 

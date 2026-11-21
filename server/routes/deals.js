@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import { syncMeetingTask } from '../lib/followups.js';
 import { requirePermission } from './auth.js';
 import { getDB, logAudit } from '../db.js';
+import { removeRecordLinks } from '../lib/activities.js';
 import { isOwned, isProjectMember } from '../lib/scope.js';
 import { pageParams, runPaged, groupBy, sendList } from '../lib/paginate.js';
 import { newId } from '../lib/pipelines.js';
@@ -53,6 +55,19 @@ function dealFields(body, pid, { create = false, existing = {} } = {}) {
       if (!Number.isFinite(t)) return { error: 'Invalid expected_close' };
       sets.expected_close = t;
     }
+  }
+  if (body.meeting_at !== undefined) {
+    if (body.meeting_at === null || body.meeting_at === '') sets.meeting_at = null;
+    else {
+      const t = typeof body.meeting_at === 'number' ? body.meeting_at : Date.parse(body.meeting_at);
+      if (!Number.isFinite(t)) return { error: 'Invalid meeting_at' };
+      sets.meeting_at = t;
+    }
+  }
+  if (body.meeting_link !== undefined) {
+    const u = String(body.meeting_link || '').trim().slice(0, 1000);
+    if (u && !/^https?:\/\//i.test(u)) return { error: 'Meeting link must start with http:// or https://' };
+    sets.meeting_link = u;
   }
   if (body.notes !== undefined) sets.notes = String(body.notes || '').slice(0, 20000);
   if (body.source !== undefined) sets.source = String(body.source || '').slice(0, 50);
@@ -201,6 +216,7 @@ router.post('/', requirePermission('deals.edit'), (req, res) => {
       .run(id, pid, stage.pipeline_id, stage.id, 'open', now, now, now, ...Object.values(f.sets));
     moveDeal(db, getDeal(db, pid, id), stage, req.user.id, req.body.lost_reason);
   })();
+  if (f.sets.meeting_at) syncMeetingTask(pid, 'deal', id, { meetingAt: f.sets.meeting_at, title: f.sets.title, link: f.sets.meeting_link || '' });
   logAudit('create', 'deal', id, f.sets.title, { value: f.sets.value }, pid);
   res.status(201).json(enrich(db, [getDeal(db, pid, id)])[0]);
 });
@@ -224,6 +240,9 @@ router.put('/:id', requirePermission('deals.edit'), (req, res) => {
     db.prepare(`UPDATE deals SET ${Object.keys(sets).map(c => `${c} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(sets), deal.id);
     if (stage) moveDeal(db, getDeal(db, pid, deal.id), stage, req.user.id, req.body.lost_reason);
   })();
+  if (f.sets.meeting_at !== undefined && f.sets.meeting_at !== deal.meeting_at) {
+    syncMeetingTask(pid, 'deal', deal.id, { meetingAt: f.sets.meeting_at, title: f.sets.title || deal.title, link: f.sets.meeting_link ?? deal.meeting_link });
+  }
   logAudit('edit', 'deal', deal.id, deal.title, { changes: Object.keys(req.body) }, pid);
   res.json(enrich(db, [getDeal(db, pid, deal.id)])[0]);
 });
@@ -251,6 +270,7 @@ router.delete('/:id', requirePermission('deals.delete'), (req, res) => {
   db.transaction(() => {
     db.prepare('DELETE FROM deal_stage_history WHERE deal_id = ?').run(deal.id);
     db.prepare('DELETE FROM deals WHERE id = ?').run(deal.id);
+    removeRecordLinks(pid, 'deal', [deal.id]);
   })();
   logAudit('delete', 'deal', deal.id, deal.title, {}, pid);
   res.json({ ok: true });

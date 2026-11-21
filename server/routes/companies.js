@@ -2,6 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { requirePermission } from './auth.js';
 import { getDB, logAudit } from '../db.js';
+import { removeRecordLinks } from '../lib/activities.js';
 import { ownedIds, isProjectMember } from '../lib/scope.js';
 import { pageParams, runPaged, groupBy, sendList } from '../lib/paginate.js';
 import { validateCustom, customFilterSql } from '../lib/customFields.js';
@@ -121,6 +122,7 @@ router.delete('/:id', requirePermission('leads.delete'), (req, res) => {
     db.prepare('UPDATE leads SET company_id = NULL WHERE company_id = ? AND project_id = ?').run(existing.id, pid);
     db.prepare('UPDATE deals SET company_id = NULL WHERE company_id = ? AND project_id = ?').run(existing.id, pid);
     db.prepare('DELETE FROM companies WHERE id = ?').run(existing.id);
+    removeRecordLinks(pid, 'company', [existing.id]);
   })();
   logAudit('delete', 'company', existing.id, existing.name, {}, pid);
   res.json({ ok: true });

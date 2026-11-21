@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; style-src 'self'; img-src 'self' data:">
+<title>Pingo Meeting Notes</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header><span class="dot"></span> Pingo Meeting Notes <button id="settings" class="link">Settings</button></header>
+
+<main>
+  <section data-view="setup" hidden>
+    <h1>Connect to Pingo</h1>
+    <label>Pingo address<input id="url" placeholder="https://pingo.example.com" spellcheck="false"></label>
+    <label>Access token<input id="token" type="password" placeholder="ldk_… (Pingo → Settings → AI assistants → New token)" spellcheck="false"></label>
+    <button id="connect" class="primary">Connect</button>
+    <h2>Speech</h2>
+    <label>Model
+      <select id="model">
+        <option value="auto">Automatic (recommended): the best this PC can run live</option>
+        <option value="base">Fast (base, ~150 MB): any PC</option>
+        <option value="small">Better Arabic (small, ~300 MB): needs a graphics card or a fast PC</option>
+        <option value="turbo">Best (large-v3-turbo, ~1 GB): needs a good graphics card</option>
+      </select>
+    </label>
+    <label>Meeting language
+      <select id="language"><option value="arabic">Arabic</option><option value="english">English</option><option value="auto">Detect</option></select>
+    </label>
+    <label>Your name in the transcript<input id="me-name" placeholder="Me"></label>
+    <p class="muted">Speech is turned into text on this PC. Only the text goes to your Pingo. The model downloads once.</p>
+    <button id="forget" class="link">Disconnect from Pingo</button>
+  </section>
+
+  <section data-view="meeting" hidden>
+    <h1>New meeting</h1>
+    <label>Workspace<select id="workspace"></select></label>
+    <label>Title<input id="title" placeholder="e.g. Demo with Hulool"></label>
+    <label>Meeting link (optional: finds the contact)<input id="link" placeholder="https://meet.google.com/…" spellcheck="false"></label>
+    <label>Contact<input id="contact-q" placeholder="Search name or phone…"></label>
+    <ul id="contact-results" class="results"></ul>
+    <p class="picked"><span id="contact-picked" dir="auto">No contact (you can link one later in Pingo)</span> <button id="contact-clear" class="link">clear</button></p>
+    <label class="check"><input id="consent" type="checkbox"> I told the others in the meeting that I'm recording it</label>
+    <button id="start" class="primary big">Start recording</button>
+    <p id="status" class="muted"></p>
+    <p class="muted">Windows asks to share your screen: that's how it hears the meeting's sound (the picture isn't kept). Use headphones so your voice isn't written twice.</p>
+  </section>
+
+  <section data-view="live" hidden>
+    <div class="live-head">
+      <span class="rec">● REC</span> <span id="clock">00:00</span>
+      <span id="live-title" class="grow" dir="auto"></span>
+      <button id="float" class="link" title="Small window on top of the meeting">Float</button>
+    </div>
+    <p class="muted small">Contact: <span id="live-contact" dir="auto"></span> · on the <span id="engine">processor</span> · <span id="sync"></span></p>
+    <ul id="lines" class="lines"></ul>
+    <p id="backlog" class="muted small"></p>
+    <button id="stop" class="danger big">Stop and save</button>
+  </section>
+
+  <section data-view="done" hidden>
+    <h1>Saved</h1>
+    <p id="done-text"></p>
+    <button id="done-open" class="primary">Open in Pingo</button>
+    <button id="again" class="link">New meeting</button>
+  </section>
+</main>
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -16,14 +16,13 @@ const rowVariants = {
   })
 }
 
-export default function DeadList({ stages, tags, campaigns, refreshId, openLeadModal, showToast, refresh }) {
+export default function DeadList({ stages, tags, campaigns, refreshId, openLeadModal, showToast, refresh, goView }) {
   const [leads, setLeads] = useState([])
   const [page, setPage] = useState(1)
   const [limit, setLimit] = useState(() => Number(localStorage.getItem('leadsPageSize')) || 50)
   const [total, setTotal] = useState(0)
   const [search, setSearch] = useState('')
   const [fPhone, setFPhone] = useState('')
-  const [fVerified, setFVerified] = useState('')
   const [fTag, setFTag] = useState([])
   const [fTagNot, setFTagNot] = useState(false)
   const [sortBy, setSortBy] = useState('dead_at')
@@ -38,7 +37,6 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
       const params = { status: 'dead' }
       if (search) params.search = search
       if (fPhone) params.phoneStatus = fPhone
-      if (fVerified) params.verified = fVerified
       if (fTag.length) {
         const joined = fTag.join(',')
         if (fTagNot) params.tagNot = joined
@@ -54,9 +52,9 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
       setTotal(data.total)
       setSelected(new Set())
     } catch {}
-  }, [search, fPhone, fVerified, fTag, fTagNot, sortBy, sortOrder, page, limit])
+  }, [search, fPhone, fTag, fTagNot, sortBy, sortOrder, page, limit])
 
-  useEffect(() => { setPage(1) }, [search, fPhone, fVerified, fTag, fTagNot, sortBy, sortOrder])
+  useEffect(() => { setPage(1) }, [search, fPhone, fTag, fTagNot, sortBy, sortOrder])
 
   const changeLimit = (n) => {
     setLimit(n)
@@ -141,6 +139,7 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
   return (
     <div className="max-w-[1400px] mx-auto">
       <div className="mb-6">
+        {goView && <button onClick={() => goView('leads')} className="text-xs text-zinc-500 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 mb-1">← Contacts</button>}
         <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">Dead List</h1>
         <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">Contacts marked as dead. Review and restore them if needed.</p>
       </div>
@@ -157,12 +156,6 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
           <option value="valid">Valid phone</option>
           <option value="invalid">Invalid/missing</option>
         </select>
-        <select value={fVerified} onChange={e => setFVerified(e.target.value)}
-          className="h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-700 dark:text-zinc-300 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors">
-          <option value="">Verified: any</option>
-          <option value="yes">Verified</option>
-          <option value="no">Unverified</option>
-        </select>
         <div className="flex items-center flex-wrap gap-1">
           {tags.map(t => (
             <button key={t.id} onClick={() => setFTag(prev => prev.includes(t.id) ? prev.filter(id => id !== t.id) : [...prev, t.id])}
@@ -176,7 +169,7 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
             NOT
           </button>
         </div>
-        <button onClick={() => { setSearch(''); setFPhone(''); setFVerified(''); setFTag([]); setFTagNot(false) }}
+        <button onClick={() => { setSearch(''); setFPhone(''); setFTag([]); setFTagNot(false) }}
           className="h-9 px-3 rounded-lg text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors">
           Clear
         </button>
@@ -197,12 +190,6 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
               <ArrowClockwise size={12} className="mr-1.5" />
               Restore
             </button>
-            {canI('leads.verify') && (
-            <button onClick={() => doBulk('verify')}
-              className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors active:scale-[0.98]">
-              Verify
-            </button>
-            )}
             {canI('leads.edit') && (
             <button onClick={() => setShowBulkStage(!showBulkStage)}
               className="inline-flex items-center px-3 h-7 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors">
@@ -270,9 +257,7 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider cursor-pointer select-none" onClick={() => toggleSort('dead_at')}>
                     Dead on{sortArrow('dead_at')}
                   </th>
-                  <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider cursor-pointer select-none" onClick={() => toggleSort('verified')}>
-                    Verified{sortArrow('verified')}
-                  </th>
+                  <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Why</th>
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Tags</th>
                   <th className="text-left py-3 px-4 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">Actions</th>
                 </tr>
@@ -301,10 +286,7 @@ export default function DeadList({ stages, tags, campaigns, refreshId, openLeadM
                     <td className="py-3 px-4 text-xs text-zinc-500 dark:text-zinc-400 max-w-[120px] truncate">{(l.notes || '').slice(0, 40)}</td>
                     <td className="py-3 px-4 text-xs text-zinc-500 dark:text-zinc-400">{l.dead_at ? new Date(l.dead_at).toLocaleDateString() : <span className="text-zinc-300 dark:text-zinc-600">&mdash;</span>}</td>
                     <td className="py-3 px-4">
-                      {l.verified
-                        ? <span className="inline-flex items-center gap-0.5 px-1.5 h-5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"><CheckCircle size={10} weight="fill" /> Yes</span>
-                        : <span className="inline-flex items-center gap-0.5 px-1.5 h-5 rounded text-[10px] font-medium bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-400"><XCircle size={10} weight="fill" /> No</span>
-                      }
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">{!l.phone ? 'No phone' : !l.phone_valid ? 'Invalid phone' : 'Moved here by hand'}</span>
                     </td>
                     <td className="py-3 px-4">
                       {l.tags?.length ? (

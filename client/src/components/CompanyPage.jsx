@@ -1,3 +1,4 @@
+import { RecordTasks, RecordTimeline } from './Timeline'
 import { useState, useEffect } from 'react'
 import { PencilSimple, Plus, LinkSimple, X } from '@phosphor-icons/react'
 import { getCompany, getCustomFields, getProjectMembers, getPipelines, getContacts, linkCompanyContacts, updateLead } from '../api'
@@ -94,6 +95,8 @@ export default function CompanyPage({ id, user, refreshId, showToast, goView }) 
             </dl>
           </Panel>
           {co.notes && <Panel title="Notes"><p className="text-xs text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">{co.notes}</p></Panel>}
+          <RecordTasks entityType="company" entityId={co.id} canEdit={canEdit} showToast={showToast} goView={goView} />
+          <RecordTimeline entityType="company" entityId={co.id} canEdit={canEdit} showToast={showToast} user={user} refreshId={refreshId} />
         </div>
 
         <div className="space-y-4">

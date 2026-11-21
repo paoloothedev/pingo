@@ -74,8 +74,14 @@ export function mergeContacts(db, pid, primaryId, duplicateIds) {
     'UPDATE job_leads SET lead_id = ? WHERE lead_id = ?',
     'UPDATE wa_sends SET lead_id = ? WHERE lead_id = ?',
     'UPDATE wa_inbox_chats SET lead_id = ? WHERE lead_id = ?',
+    'UPDATE asset_sends SET lead_id = ? WHERE lead_id = ?',
+    'UPDATE followup_log SET lead_id = ? WHERE lead_id = ?',
+    'UPDATE meetings SET lead_id = ? WHERE lead_id = ?',
     'UPDATE client_contact_map SET contact_id = ? WHERE contact_id = ?',
     'UPDATE clients SET lead_id = ? WHERE lead_id = ?',
+    "UPDATE activities SET entity_id = ? WHERE entity_type = 'contact' AND entity_id = ?",
+    "UPDATE tasks SET entity_id = ? WHERE entity_type = 'contact' AND entity_id = ?",
+    'UPDATE sequence_enrollments SET lead_id = ? WHERE lead_id = ?',
   ].map(sql => db.prepare(sql));
   const del = db.prepare('DELETE FROM leads WHERE id = ?');
   for (const d of dups) {

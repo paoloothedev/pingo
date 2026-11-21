@@ -3,6 +3,7 @@ import { PlusCircle, CalendarBlank, ListBullets, PaperPlaneTilt, ChatCircleDots 
 import { getCampaigns, createCampaign } from '../api'
 import { canI } from '../permissions'
 import BroadcastJobs from './BroadcastJobs'
+import Sequences from './Sequences'
 import ContactPicker, { EMPTY_PICK, pickBody } from './ContactPicker'
 
 function NewCampaign({ showToast, onCreated }) {
@@ -91,6 +92,8 @@ export default function Campaigns({ refreshId, showToast, refresh, goView }) {
             </div>
           )}
         </section>
+
+        {canI('campaigns.view') && <Sequences showToast={showToast} goView={goView} refreshId={refreshId} />}
 
         {canI('broadcast.view', 'campaigns.send') && (
           <section>
