@@ -28,3 +28,4 @@ button:disabled { opacity: .5; cursor: default; }
 .toast { position: fixed; left: 12px; right: 12px; bottom: 12px; padding: 10px 12px; border-radius: 8px; background: #064e3b; color: #ecfdf5; font-size: 12px; } .toast.warn { background: #7c2d12; color: #fff7ed; }
 body.floating header, body.floating .muted.small, body.floating #stop, body.floating #backlog { display: none; }
 body.floating main { padding: 8px 10px; } body.floating .lines { height: calc(100vh - 50px); margin: 4px 0 0; } body.floating .lines li { font-size: 17px; }
+.status { min-height: 1em; } .status.error { color: #fca5a5; font-weight: 600; }

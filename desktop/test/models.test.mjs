@@ -43,3 +43,16 @@ test('only Whisper model files; missing files are 404', async () => {
   }
   assert.equal((await get('onnx-community/whisper-base/resolve/main/missing.json')).status, 404);
 });
+
+test('download progress is reported while a model file comes in', async () => {
+  const seen = [];
+  const big = 'x'.repeat(5e6);
+  const srv2 = http.createServer((req, res) => res.writeHead(200, { 'Content-Length': big.length }).end(big)).listen(0, '127.0.0.1');
+  await new Promise(r => srv2.on('listening', r));
+  const get = createModelStore({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'ldm-p-')), fetch, origin: `http://127.0.0.1:${srv2.address().port}`, onProgress: (p) => seen.push(p) });
+  assert.equal((await get('onnx-community/whisper-base/resolve/main/big.onnx')).status, 200);
+  srv2.close();
+  assert.ok(seen.length >= 2, `progress events: ${seen.length}`);
+  assert.equal(seen.at(-1).loaded, big.length);
+  assert.equal(seen.at(-1).total, big.length);
+});

@@ -37,3 +37,12 @@ test('Whisper inventions on silence are dropped; real lines kept', () => {
   assert.equal(cleanText('  تمام،  كام السعر؟ '), 'تمام، كام السعر؟');
   assert.equal(cleanText('Thank you, see you Sunday'), 'Thank you, see you Sunday');
 });
+
+test('recording errors are explained in plain words', async () => {
+  const { explain } = await import('../src/errors.js');
+  const err = (name, message = '') => Object.assign(new Error(message), { name });
+  assert.match(explain(err('NotAllowedError', 'Permission denied')), /allow sharing the screen/);
+  assert.match(explain(err('NotFoundError')), /No sound device/);
+  assert.match(explain(err('NotReadableError')), /Another program/);
+  assert.equal(explain(new Error('Pingo refused the token.')), 'Pingo refused the token.');
+});

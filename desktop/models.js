@@ -7,14 +7,21 @@ const { pipeline } = require('stream/promises');
 
 const MODEL_PATH = /^onnx-community\/whisper-[a-z0-9.-]+\/resolve\/main\/[\w./-]+$/;
 
-function createModelStore({ dir, fetch, origin = 'https://huggingface.co' }) {
+function createModelStore({ dir, fetch, origin = 'https://huggingface.co', onProgress = () => {} }) {
   const downloads = new Map();
   async function download(rel, file) {
     const r = await fetch(`${origin}/${rel}`);
     if (r.status === 404) return 404;
     if (!r.ok) throw new Error(`Hugging Face answered ${r.status}`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(`${file}.part`));
+    const total = Number(r.headers.get('content-length')) || 0;
+    let loaded = 0, last = 0;
+    const counter = new (require('stream').Transform)({ transform(chunk, enc, cb) {
+      loaded += chunk.length;
+      if (loaded - last > 2e6 || (total && loaded === total)) { last = loaded; try { onProgress({ file: rel, loaded, total }); } catch {} }
+      cb(null, chunk);
+    } });
+    await pipeline(Readable.fromWeb(r.body), counter, fs.createWriteStream(`${file}.part`));
     fs.renameSync(`${file}.part`, file);
     return 200;
   }

@@ -1,9 +1,13 @@
 // The window: connect to Pingo, pick the contact, record. Two streams are transcribed separately so the notes know who
 // said what: the microphone ("Me") and the PC's sound ("Them": everyone else in the meeting).
 import { Segmenter, RATE } from './segmenter.js';
+import { explain } from './errors.js';
 
 const $ = (s) => document.querySelector(s);
 const show = (id) => { for (const v of document.querySelectorAll('[data-view]')) v.hidden = v.dataset.view !== id; };
+// Problems stay on screen (and in the app's log) until the next try: a toast alone is easy to miss
+const fail = (msg) => { const st = $('#status'); st.textContent = msg; st.className = 'status error'; toast(msg, true); window.ld.log?.(msg).catch?.(() => {}); };
+const progress = (msg) => { const st = $('#status'); st.textContent = msg; st.className = 'status'; };
 const toast = (msg, warn = false) => { const t = $('#toast'); t.textContent = msg; t.className = warn ? 'toast warn' : 'toast'; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 4500); };
 
 let cfg = null, meeting = null, contact = null;
@@ -87,12 +91,17 @@ $('#link').onchange = async (e) => {
 function startWorker(model) {
   return new Promise((resolve, reject) => {
     if (worker && ready) return resolve();
-    worker = new Worker('./whisper-worker.js', { type: 'module' });
+    if (worker) worker.terminate();
+    ready = false;
+    try { worker = new Worker('./whisper-worker.js', { type: 'module' }); }
+    catch (err) { return reject(new Error(`Could not start the speech engine: ${err.message}`)); }
+    const giveUp = (msg) => { try { worker.terminate(); } catch {} worker = null; reject(new Error(msg)); };
+    worker.onerror = (e) => giveUp(`The speech engine crashed while starting: ${e.message || 'unknown error'}`);
     worker.onmessage = (e) => {
       const m = e.data;
-      if (m.type === 'progress') { $('#status').textContent = `Downloading the speech model (once): ${Math.round((m.loaded / m.total) * 100)}%`; }
+      if (m.type === 'progress') { progress(`Preparing the speech model: ${Math.round((m.loaded / m.total) * 100)}%`); }
       else if (m.type === 'ready') { ready = true; $('#engine').textContent = m.device === 'webgpu' ? 'graphics card' : 'processor'; resolve(); }
-      else if (m.type === 'load-error') reject(new Error(`Could not load the speech model: ${m.error}`));
+      else if (m.type === 'load-error') giveUp(`Could not load the speech model: ${m.error}. Check your internet connection (the first time it downloads the model), or pick "Fast" under Settings → Model.`);
       else if (m.type === 'text') onText(m);
       else if (m.type === 'error') console.warn('transcribe', m.error);
     };
@@ -102,6 +111,7 @@ function startWorker(model) {
 
 async function openStreams() {
   const out = [];
+  if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('This app can only record on Windows 10 or 11.');
   // Everyone else: the PC's sound. Windows shares it with the screen; the picture is dropped at once.
   const sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
   sys.getVideoTracks().forEach(t => t.stop());
@@ -116,11 +126,15 @@ async function openStreams() {
 
 async function start() {
   $('#start').disabled = true;
+  let list = [];
   try {
-    if (!$('#consent').checked) throw new Error('Tick the box: tell the others you are recording first.');
-    $('#status').textContent = 'Loading the speech model… The first time it downloads it (150 MB to 1 GB), this can take a few minutes.';
+    if (!$('#consent').checked) throw new Error('Tick the box first: tell the others in the meeting that you are recording.');
+    // Ask Windows for the sound right away, while the click still counts: waiting for the model first made it refuse
+    progress('Windows asks to share your screen: pick it and allow. That is how the app hears the meeting.');
+    list = await openStreams();
+    progress('Loading the speech model… The first time it is downloaded (150 MB to 1 GB): this can take a few minutes.');
     await startWorker($('#model').value);
-    const list = await openStreams();
+    progress('Starting the meeting in Pingo…');
     meeting = await window.ld.start({ title: $('#title').value.trim() || `Meeting ${new Date().toLocaleString()}`, url: $('#link').value.trim(), lead_id: contact?.id });
     if (!contact && meeting.contact_name) pickContact({ id: meeting.lead_id, name: meeting.contact_name });
     ctx = new AudioContext({ sampleRate: RATE });
@@ -142,12 +156,12 @@ async function start() {
     $('#live-contact').textContent = meeting.contact_name || contact?.name || 'no contact';
     clock = setInterval(() => { const s = Math.round((Date.now() - startedAt) / 1000); $('#clock').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }, 1000);
     flushTimer = setInterval(flush, 5000);
-    $('#status').textContent = '';
+    progress('');
   } catch (e) {
-    toast(e.message, true);
-    $('#status').textContent = '';
-    for (const s of streams) s.stream.getTracks().forEach(t => t.stop());
+    fail(explain(e));
+    for (const s of list) s.stream.getTracks().forEach(t => t.stop());
     streams = [];
+    if (meeting) { window.ld.end(meeting.id).catch(() => {}); meeting = null; }
   }
   $('#start').disabled = false;
 }
@@ -199,5 +213,9 @@ $('#stop').onclick = stop;
 $('#again').onclick = () => { pickContact(null); $('#title').value = ''; $('#link').value = ''; show('meeting'); };
 let floating = false;
 $('#float').onclick = async () => { floating = !floating; document.body.classList.toggle('floating', floating); await window.ld.float(floating); };
+
+window.addEventListener('error', (e) => window.ld.log?.(`page error: ${e.message}`).catch?.(() => {}));
+window.addEventListener('unhandledrejection', (e) => window.ld.log?.(`page error: ${e.reason?.message || e.reason}`).catch?.(() => {}));
+window.ld.onModelProgress?.((p) => { if (!ready) progress(p.total ? `Downloading the speech model (once): ${Math.round((p.loaded / p.total) * 100)}% of ${Math.round(p.total / 1e6)} MB` : `Downloading the speech model (once): ${Math.round(p.loaded / 1e6)} MB`); });
 
 init();

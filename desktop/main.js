@@ -53,7 +53,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   loadConfig();
-  modelFile = createModelStore({ dir: path.join(app.getPath('userData'), 'models'), fetch: (u) => net.fetch(u) });
+  modelFile = createModelStore({ dir: path.join(app.getPath('userData'), 'models'), fetch: (u) => net.fetch(u), onProgress: (p) => win?.webContents.send('model:progress', p) });
   protocol.handle('app', (req) => {
     const { host, pathname } = new URL(req.url);
     if (host === 'ui' && pathname.startsWith('/models/')) return modelFile(decodeURIComponent(pathname.slice('/models/'.length)));
@@ -71,9 +71,21 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => app.quit());
 
 const handle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
-  try { return { ok: true, data: await fn(...args) }; } catch (err) { return { ok: false, error: err.message || String(err) }; }
+  try { return { ok: true, data: await fn(...args) }; } catch (err) { log(`${name}: ${err.message || err}`); return { ok: false, error: err.message || String(err) }; }
 });
 const needClient = () => { if (!client) throw new Error('Connect to Pingo first'); return client; };
+
+// A small log next to the settings, for when something goes wrong on a user's PC
+const LOG = () => path.join(app.getPath('userData'), 'pingo.log');
+function log(line) {
+  try {
+    const f = LOG();
+    if (fs.existsSync(f) && fs.statSync(f).size > 1e6) fs.renameSync(f, `${f}.1`);
+    fs.appendFileSync(f, `${new Date().toISOString()} ${String(line).slice(0, 2000)}\n`);
+  } catch {}
+}
+process.on('uncaughtException', (e) => log(`main error: ${e.stack || e.message}`));
+handle('app:log', (line) => { log(line); return true; });
 
 handle('config:get', () => ({ url: config.url, workspace: config.workspace, hasToken: !!config.token, model: config.model, language: config.language, meName: config.meName }));
 handle('config:connect', async ({ url, token }) => {
