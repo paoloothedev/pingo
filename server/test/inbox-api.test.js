@@ -119,6 +119,8 @@ test('roles: a viewer reads but cannot send or manage; no WhatsApp permission me
   const viewer = client(srv.base, pidA);
   await viewer.login('viewer1', 'pw123456');
   assert.equal((await viewer.get('/inbox/chats?filter=all')).status, 200);
+  assert.equal((await viewer.get('/inbox/chats?filter=hidden')).status, 403);
+  assert.equal((await viewer.req('PATCH', `/inbox/chats/${chatA}`, { hidden: true })).status, 403);
   assert.equal((await viewer.post(`/inbox/chats/${chatA}/messages`, { text: 'hi' })).status, 403);
   assert.equal((await viewer.req('PATCH', `/inbox/chats/${chatA}`, { status: 'done' })).status, 403);
   assert.equal((await viewer.post('/inbox/chats', { phone: '+966500000111' })).status, 403);
@@ -210,4 +212,33 @@ test('live updates reach only people who may see WhatsApp in that workspace, and
   assert.equal(seenMember.length, 1, 'no more updates once the permission is gone');
   member.close();
   other.close();
+});
+
+test('hiding excludes a personal chat from the inbox, search and direct access across workspaces', async () => {
+  const { chat, msg } = seedChat(pidA, '966500000066', 'Private example');
+  const url = '/inbox/chats/' + chat;
+  assert.equal((await B.req('PATCH', url, { hidden: true })).status, 404);
+  assert.equal((await A.req('PATCH', url, { hidden: 'true' })).status, 400);
+  assert.equal((await A.req('PATCH', url, { hidden: true })).status, 200);
+  assert.equal((await A.get('/inbox/chats?filter=all&q=Private%20example')).body.total, 0);
+  assert.equal((await A.get(url)).status, 404);
+  assert.equal((await A.get(url + '/messages')).status, 404);
+  assert.equal((await A.get('/inbox/media/' + msg)).status, 404);
+  assert.equal((await A.post('/inbox/chats', { phone: '+966500000066' })).status, 404);
+  assert.deepEqual((await A.get('/inbox/chats?filter=hidden')).body.chats, [
+    { id: chat, name: 'Private example', phone: '966500000066' },
+  ]);
+  assert.equal((await B.get('/inbox/chats?filter=hidden')).body.total, 0);
+  assert.equal((await A.req('PATCH', url, { hidden: false })).status, 200);
+  assert.equal((await A.get(url + '/messages')).body.messages.length, 1);
+});
+
+test('opening a chat pauses AI and the workspace can re-enable it', async () => {
+  db.prepare('UPDATE wa_inbox_chats SET hidden = 0 WHERE project_id = ? AND id = ?').run(pidA, chatA);
+  assert.equal((await A.post(`/inbox/chats/${chatA}/read`, { take_over: true })).status, 200);
+  assert.equal((await A.get(`/inbox/chats/${chatA}`)).body.ai_reply_mode, 'paused');
+  assert.equal((await B.post(`/inbox/chats/${chatA}/read`, { take_over: true })).status, 404);
+  const updated = await A.req('PATCH', `/inbox/chats/${chatA}`, { ai_reply_mode: 'enabled' });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.ai_reply_mode, 'enabled');
 });

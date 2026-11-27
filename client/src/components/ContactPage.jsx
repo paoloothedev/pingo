@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { PencilSimple, Plus, Phone, WhatsappLogo, EnvelopeSimple, Buildings, CalendarBlank, Prohibit, PaperPlaneTilt } from '@phosphor-icons/react'
-import { getContact, getCustomFields, getProjectMembers, getPipelines, updateLead, openChat } from '../api'
+import { getContact, getCustomFields, getProjectMembers, getPipelines, updateLead, openChat, MEETING_APP_URL } from '../api'
 import { LIFECYCLE } from '../lifecycle'
 import { formatDate } from '../format'
 import { can, canI } from '../permissions'
@@ -153,7 +153,7 @@ export default function ContactPage({ id, user, stages, refreshId, showToast, go
                 ))}</ul>
               : <p className="text-xs text-zinc-500 dark:text-zinc-400">Not in any WhatsApp campaign.</p>}
           </Panel>
-          <Panel title="Recorded meetings" action={<a href="/downloads/Pingo-Meeting-Notes-win32-x64.zip" download className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline">Get the Windows app</a>}><RecordedMeetings leadId={c.id} compact goView={goView} showToast={showToast} canEdit={can(user, 'leads.edit')} /></Panel>
+          <Panel title="Recorded meetings" action={<a href={MEETING_APP_URL} download className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline">Get the Windows app</a>}><RecordedMeetings leadId={c.id} compact goView={goView} showToast={showToast} canEdit={can(user, 'leads.edit')} /></Panel>
           <RecordTasks entityType="contact" entityId={c.id} canEdit={can(user, 'leads.edit')} showToast={showToast} goView={goView} />
           <RecordTimeline entityType="contact" entityId={c.id} canEdit={can(user, 'leads.edit')} showToast={showToast} user={user} refreshId={refreshId} />
         </div>

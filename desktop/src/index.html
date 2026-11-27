@@ -24,16 +24,34 @@
         <option value="turbo">Best (large-v3-turbo, ~1 GB): needs a good graphics card</option>
       </select>
     </label>
-    <label>Meeting language
-      <select id="language"><option value="arabic">Arabic</option><option value="english">English</option><option value="auto">Detect</option></select>
-    </label>
     <label>Your name in the transcript<input id="me-name" placeholder="Me"></label>
     <p class="muted">Speech is turned into text on this PC. Only the text goes to your Pingo. The model downloads once.</p>
+    <button id="back" class="link" hidden>Back to meeting</button>
     <button id="forget" class="link">Disconnect from Pingo</button>
   </section>
 
   <section data-view="meeting" hidden>
     <h1>New meeting</h1>
+    <label>Spoken language
+      <select id="language">
+        <option value="auto">Automatic · detect the spoken language</option>
+        <option value="arabic">العربية · Arabic</option>
+        <option value="english">English</option>
+        <option value="french">Français · French</option>
+        <option value="spanish">Español · Spanish</option>
+        <option value="german">Deutsch · German</option>
+        <option value="turkish">Türkçe · Turkish</option>
+        <option value="hindi">हिन्दी · Hindi</option>
+        <option value="urdu">اردو · Urdu</option>
+      </select>
+    </label>
+    <label>Audio source
+      <select id="input-source">
+        <option value="both">PC audio and microphone</option>
+        <option value="computer">PC audio only</option>
+        <option value="microphone">Microphone only</option>
+      </select>
+    </label>
     <label>Workspace<select id="workspace"></select></label>
     <label>Title<input id="title" placeholder="e.g. Demo with Hulool"></label>
     <label>Meeting link (optional: finds the contact)<input id="link" placeholder="https://meet.google.com/…" spellcheck="false"></label>
@@ -43,7 +61,7 @@
     <label class="check"><input id="consent" type="checkbox"> I told the others in the meeting that I'm recording it</label>
     <button id="start" class="primary big">Start recording</button>
     <p id="status" class="status muted" role="status" aria-live="polite"></p>
-    <p class="muted">Windows asks to share your screen: that's how it hears the meeting's sound (the picture isn't kept). Use headphones so your voice isn't written twice.</p>
+    <p class="muted">PC audio captures the other side of the meeting. The app uses audio only. Use headphones when recording both sources.</p>
   </section>
 
   <section data-view="live" hidden>
@@ -52,14 +70,16 @@
       <span id="live-title" class="grow" dir="auto"></span>
       <button id="float" class="link" title="Small window on top of the meeting">Float</button>
     </div>
-    <p class="muted small">Contact: <span id="live-contact" dir="auto"></span> · on the <span id="engine">processor</span> · <span id="sync"></span></p>
-    <ul id="lines" class="lines"></ul>
+    <p class="muted small">Contact: <span id="live-contact" dir="auto"></span> · <span id="live-language"></span> · on the <span id="engine">processor</span> · <span id="sync"></span></p>
+    <div id="input-levels" class="input-levels" aria-label="Audio inputs"></div>
+    <p id="capture-warning" class="small capture-warning" role="status"></p>
+    <ul id="lines" class="lines" aria-label="Live transcript"></ul>
     <p id="backlog" class="muted small"></p>
     <button id="stop" class="danger big">Stop and save</button>
   </section>
 
   <section data-view="done" hidden>
-    <h1>Saved</h1>
+    <h1>Meeting complete</h1>
     <p id="done-text"></p>
     <button id="done-open" class="primary">Open in Pingo</button>
     <button id="again" class="link">New meeting</button>

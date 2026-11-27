@@ -117,6 +117,16 @@ export function completeSetup(data) {
 }
 
 // ── Campaigns ───────────────────────────────────────────────────
+export const getCampaignWeeklyReport = () => request('/reports/campaign-weekly');
+export const getCampaignPreparations = () => request('/campaign-prep');
+export const getCampaignPreparation = id => request('/campaign-prep/' + encodeURIComponent(id));
+export const startCampaignPreparation = data => request('/campaign-prep', { method: 'POST', body: JSON.stringify(data) });
+export const reviewCampaignPreparation = (runId, id, data) => request(
+  `/campaign-prep/${encodeURIComponent(runId)}/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) },
+);
+export const campaignReviewImage = (runId, id) =>
+  `/api/campaign-prep/${encodeURIComponent(runId)}/leads/${encodeURIComponent(id)}/screenshot?project=${encodeURIComponent(getCurrentProjectId())}`;
+
 export function getCampaigns() {
   return request('/campaigns');
 }
@@ -214,8 +224,8 @@ export function getInboxUnread() {
 export function openChat(data) {
   return request('/inbox/chats', { method: 'POST', body: JSON.stringify(data) });
 }
-export function markChatRead(id) {
-  return request('/inbox/chats/' + id + '/read', { method: 'POST' });
+export function markChatRead(id, takeOver = false) {
+  return request('/inbox/chats/' + id + '/read', { method: 'POST', body: JSON.stringify({ take_over: takeOver }) });
 }
 export function sendChatMessage(id, text) {
   return request('/inbox/chats/' + id + '/messages', { method: 'POST', body: JSON.stringify({ text }) });
@@ -482,6 +492,15 @@ export function addActivity(data) {
 export function deleteActivity(id) {
   return request('/activities/' + id, { method: 'DELETE' });
 }
+export function getTaskReminderSettings() {
+  return request('/tasks/reminders');
+}
+export function saveTaskReminderDevice(subscription) {
+  return request('/tasks/reminders', { method: 'PUT', body: JSON.stringify(subscription.toJSON()) });
+}
+export function removeTaskReminderDevice(endpoint) {
+  return request('/tasks/reminders', { method: 'DELETE', body: JSON.stringify({ endpoint }) });
+}
 export function getTasks(params = {}) {
   const qs = new URLSearchParams(params).toString();
   return request('/tasks' + (qs ? '?' + qs : ''));
@@ -499,12 +518,42 @@ export function deleteTask(id) {
   return request('/tasks/' + id, { method: 'DELETE' });
 }
 
-// ── Built-in AI (needs the workspace's own API key; never sends messages) ──
+// ── Built-in AI ──
 export function getAiSettings() {
   return request('/ai/settings');
 }
 export function saveAiSettings(data) {
   return request('/ai/settings', { method: 'PUT', body: JSON.stringify(data) });
+}
+export function beginChatGptConnection() {
+  return request('/ai/chatgpt/connect', { method: 'POST', body: '{}' });
+}
+export function disconnectChatGptConnection() {
+  return request('/ai/chatgpt/connect', { method: 'DELETE' });
+}
+export function detectAiModels(data) {
+  return request('/ai/models', { method: 'POST', body: JSON.stringify(data) });
+}
+export function getAssistantHistory() {
+  return request('/ai/chat/history');
+}
+export function sendAssistantMessage(chatId, message, pageContext) {
+  return request('/ai/chat/history', { method: 'POST', body: JSON.stringify({ chat_id: chatId, message, page_context: pageContext }) });
+}
+export async function transcribeAssistantAudio(blob, language) {
+  const form = new FormData();
+  form.append('audio', blob, 'voice.wav');
+  form.append('language', language);
+  const res = await fetch(API + '/ai/chat/transcribe', { method: 'POST', credentials: 'include', headers: projectHeaders(), body: form });
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(result.error || 'Voice transcription failed');
+  return result.text;
+}
+export function confirmAssistantMeeting(chatId, revision) {
+  return request('/ai/chat/confirm-meeting', { method: 'POST', body: JSON.stringify({ chat_id: chatId, revision }) });
+}
+export function chatWithAi(messages) {
+  return request('/ai/chat', { method: 'POST', body: JSON.stringify({ messages }) });
 }
 export function testAi() {
   return request('/ai/test', { method: 'POST', body: '{}' });
@@ -572,6 +621,12 @@ export const getContactAssets = (id) => request(`/followups/${enc(id)}/assets`);
 export const logContactAsset = (id, data) => post(`/followups/${enc(id)}/assets`, data);
 export const removeContactAsset = (id, sendId) => request(`/followups/${enc(id)}/assets/${enc(sendId)}`, { method: 'DELETE' });
 export const emailContact = (id, data) => post(`/followups/${enc(id)}/email`, data);
+export const getScheduledFollowups = (status) => request(`/followups/scheduled${status ? `?status=${enc(status)}` : ''}`);
+export const getContactSchedule = (id) => request(`/followups/${enc(id)}/schedule`);
+export const scheduleFollowup = (id, sendAt, text) => post(`/followups/${enc(id)}/schedule`, { send_at: sendAt, ...(text !== undefined ? { text } : {}) });
+export const unscheduleFollowup = (id) => request(`/followups/${enc(id)}/schedule`, { method: 'DELETE' });
+export const cancelScheduledFollowup = (sid) => request(`/followups/scheduled/${enc(sid)}`, { method: 'DELETE' });
+export const autoScheduleFollowups = (data) => post('/followups/scheduled/auto', data);
 
 // ── Assets library ──────────────────────────────────────────────
 export const getAssets = () => request('/assets');
@@ -598,7 +653,22 @@ export const saveEmailSettings = (data) => put('/email/settings', data);
 export const testEmailSettings = () => post('/email/test');
 
 // ── Recorded meetings ───────────────────────────────────────────
+export const MEETING_APP_URL = '/downloads/Pingo-Meeting-Notes-win32-x64.zip?v=1.0.2';
 export const getRecordedMeetings = (params = {}) => request('/meetings?' + new URLSearchParams(params).toString());
+export const addExternalMeeting = (data) => request('/meetings', { method: 'POST', body: JSON.stringify({ ...data, external: true }) });
+export function recordedMeetingAudioUrl(id, size) {
+  return `/api/meetings/${encodeURIComponent(id)}/audio?project=${encodeURIComponent(getCurrentProjectId())}&size=${size || 0}`;
+}
+export async function attachRecordedMeetingAudio(id, file) {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch(API + '/meetings/' + encodeURIComponent(id) + '/audio', {
+    method: 'POST', credentials: 'include', headers: projectHeaders(), body: form,
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || 'Could not upload the recording.');
+  return result;
+}
 export const getRecordedMeeting = (id) => request(`/meetings/${encodeURIComponent(id)}`);
 export const updateRecordedMeeting = (id, data) => request(`/meetings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) });
 export const summarizeMeeting = (id) => request(`/meetings/${encodeURIComponent(id)}/summarize`, { method: 'POST', body: '{}' });

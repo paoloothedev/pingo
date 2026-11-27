@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Microphone, Sparkle, Spinner, Trash, ArrowLeft, Check, DownloadSimple } from '@phosphor-icons/react'
-import { getRecordedMeetings, getRecordedMeeting, updateRecordedMeeting, summarizeMeeting, applyMeetingNotes, deleteRecordedMeeting, getContacts } from '../api'
+import { Microphone, Sparkle, Spinner, Trash, ArrowLeft, Check, DownloadSimple, Plus } from '@phosphor-icons/react'
+import { getRecordedMeetings, addExternalMeeting, attachRecordedMeetingAudio, recordedMeetingAudioUrl, getRecordedMeeting, updateRecordedMeeting, summarizeMeeting, applyMeetingNotes, deleteRecordedMeeting, getContacts, MEETING_APP_URL } from '../api'
 import RecordPicker from './RecordPicker'
 import { btn, primaryBtn } from './FollowUpParts'
 
@@ -16,6 +16,7 @@ const mins = (m) => (m.ended_at ? `${Math.max(1, Math.round((m.ended_at - m.star
 export default function RecordedMeetings({ leadId = null, goView, showToast, canEdit, compact = false }) {
   const [list, setList] = useState(null)
   const [open, setOpen] = useState(null)
+  const [adding, setAdding] = useState(false)
   const load = useCallback(() => getRecordedMeetings(leadId ? { lead_id: leadId } : {}).then(setList).catch(e => { showToast(e.message, true); setList([]) }), [leadId, showToast])
   useEffect(() => { load() }, [load])
   if (open) return <MeetingDetail id={open} back={() => { setOpen(null); load() }} goView={goView} showToast={showToast} canEdit={canEdit} />
@@ -23,15 +24,22 @@ export default function RecordedMeetings({ leadId = null, goView, showToast, can
   return (
     <div className="space-y-2">
       {!compact && (
-        <div className={`${card} p-4 flex flex-wrap items-center gap-3`}>
-          <Microphone size={18} className="text-emerald-600 shrink-0" />
-          <p className="text-xs text-zinc-600 dark:text-zinc-300 flex-1 min-w-[220px]">
-            Record any meeting on your Windows PC (Google Meet, Zoom, Teams, WhatsApp or Discord calls) with the Pingo Meeting Notes app: live subtitles while you talk, notes on the contact afterwards. Speech is turned into text on your own PC; only the text comes to Pingo. Connect it with a token from Settings → AI assistants.
-          </p>
-          <a href="/downloads/Pingo-Meeting-Notes-win32-x64.zip" download className={btn}><DownloadSimple size={13} /> Get the Windows app</a>
+        <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-pingo-ink p-4 text-white sm:p-5">
+          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-pingo-mint/15 text-pingo-mint"><Microphone size={22} /></span>
+          <div className="min-w-0 flex-[1_1_13rem]">
+            <h2 className="text-base font-semibold">Pingo Meeting Notes</h2>
+            <p className="mt-1 text-sm text-pingo-mint">Live transcription on Windows in Arabic, English, and other languages.</p>
+            <p className="mt-1 text-xs text-white/80">Run the app and connect it with a token from Settings → AI assistants. Your PC transcribes the audio and sends the text to Pingo.</p>
+          </div>
+          <a href={MEETING_APP_URL} download className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-pingo-mint px-3 text-sm font-semibold text-pingo-ink hover:bg-emerald-200"><DownloadSimple size={16} /> Download for Windows</a>
         </div>
       )}
-      {list.length === 0 ? <p className={`text-xs text-zinc-500 dark:text-zinc-400 ${compact ? '' : `${card} p-6`}`}>No recorded meetings yet.</p> : (
+      {canEdit && (
+        adding ? <ExternalMeetingForm leadId={leadId} close={() => setAdding(false)} showToast={showToast}
+          onSave={meeting => { setAdding(false); setOpen(meeting.id); load() }} />
+          : <button type="button" className={primaryBtn} onClick={() => setAdding(true)}><Plus size={15} /> Add external meeting</button>
+      )}
+      {list.length === 0 ? <p className={`text-xs text-zinc-500 dark:text-zinc-400 ${compact ? '' : `${card} p-6`}`}>No meetings yet.</p> : (
         <ul className={compact ? 'space-y-1.5' : `${card} divide-y divide-zinc-100 dark:divide-zinc-800`}>
           {list.map(m => {
             const [label, cls] = STATUS[m.status] || STATUS.ended
@@ -54,6 +62,56 @@ export default function RecordedMeetings({ leadId = null, goView, showToast, can
   )
 }
 
+function ExternalMeetingForm({ leadId, close, showToast, onSave }) {
+  const [title, setTitle] = useState('')
+  const [started, setStarted] = useState(() => {
+    const now = new Date()
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  })
+  const [url, setUrl] = useState('')
+  const [notes, setNotes] = useState('')
+  const [transcript, setTranscript] = useState('')
+  const [audio, setAudio] = useState(null)
+  const [contact, setContact] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const field = 'mt-1 block w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100'
+  const submit = async event => {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      const meeting = await addExternalMeeting({ title, started_at: new Date(started).getTime(), url, notes, transcript, lead_id: leadId || contact?.id })
+      if (audio) {
+        try { await attachRecordedMeetingAudio(meeting.id, audio) }
+        catch (err) { showToast(`Meeting saved. Recording upload failed: ${err.message}`, true); onSave(meeting); return }
+      }
+      showToast('External meeting added.')
+      onSave(meeting)
+    } catch (err) { showToast(err.message, true) }
+    finally { setSaving(false) }
+  }
+  return (
+    <form onSubmit={submit} className={`${card} space-y-3 p-4 text-sm text-zinc-700 dark:text-zinc-300`}>
+      <h3 className="font-semibold text-zinc-900 dark:text-zinc-100">Add external meeting</h3>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label>Title<input required maxLength={300} value={title} onChange={e => setTitle(e.target.value)} className={field} /></label>
+        <label>Date and time<input type="datetime-local" required value={started} onChange={e => setStarted(e.target.value)} className={field} /></label>
+      </div>
+      {!leadId && <RecordPicker value={contact} onChange={setContact} placeholder="Link a contact (optional)"
+        search={q => getContacts({ search: q, page: 1, limit: 8 }).then(result => result.items || result)} />}
+      <label className="block">Meeting link (optional)<input type="url" value={url} onChange={e => setUrl(e.target.value)} maxLength={1000} className={field} /></label>
+      <label className="block">Notes (optional)<textarea rows={3} value={notes} onChange={e => setNotes(e.target.value)} maxLength={5000} className={field} dir="auto" /></label>
+      <label className="block">Transcript (optional)<textarea rows={3} value={transcript} onChange={e => setTranscript(e.target.value)} maxLength={24000} className={field} dir="auto" /></label>
+      <label className="block">Voice recording (optional, up to 50 MB)
+        <input type="file" accept="audio/*,.m4a,.webm,.ogg" onChange={e => setAudio(e.target.files[0] || null)} className={field} />
+      </label>
+      <div className="flex gap-2">
+        <button className={primaryBtn} disabled={saving}>{saving ? 'Saving…' : 'Save meeting'}</button>
+        <button className={btn} type="button" onClick={close} disabled={saving}>Cancel</button>
+      </div>
+    </form>
+  )
+}
+
 function MeetingDetail({ id, back, goView, showToast, canEdit }) {
   const [m, setM] = useState(null)
   const [busy, setBusy] = useState(null)
@@ -68,6 +126,17 @@ function MeetingDetail({ id, back, goView, showToast, canEdit }) {
   return (
     <div className="space-y-3">
       <button onClick={back} className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"><ArrowLeft size={12} /> Meetings</button>
+      {(m.audio_name || canEdit) && (
+        <div className={`${card} space-y-2 p-4`}>
+          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Voice recording</h3>
+          {m.audio_name && <audio aria-label="Meeting voice recording" className="w-full" controls preload="metadata" src={recordedMeetingAudioUrl(m.id, m.updated_at)} />}
+          {canEdit && <label className="block text-xs text-zinc-600 dark:text-zinc-300">{m.audio_name ? 'Replace recording' : 'Upload recording'} (up to 50 MB)
+            <input type="file" accept="audio/*,.m4a,.webm,.ogg" disabled={!!busy} className="mt-1 block max-w-full"
+              onChange={event => { const file = event.target.files[0]; event.target.value = ''; if (file) act('audio', () => attachRecordedMeetingAudio(m.id, file), 'Recording uploaded.') }} />
+          </label>}
+        </div>
+      )}
+
       <div className={`${card} p-4`}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -89,7 +158,7 @@ function MeetingDetail({ id, back, goView, showToast, canEdit }) {
       <div className={`${card} p-4`}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Notes</h3>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {canEdit && m.status !== 'recording' && (
               <button onClick={() => act('ai', () => summarizeMeeting(m.id), 'Notes written.')} disabled={!!busy || m.status === 'summarizing'} className={btn}>
                 {busy === 'ai' || m.status === 'summarizing' ? <Spinner size={13} className="animate-spin" /> : <Sparkle size={13} className="text-violet-500" />} {n ? 'Write again' : 'Write notes with AI'}
@@ -120,10 +189,10 @@ function MeetingDetail({ id, back, goView, showToast, canEdit }) {
             {m.segments.map((s, i) => {
               const t = Math.max(0, Math.round((s.at - m.started_at) / 1000))
               return (
-                <li key={i} className="text-xs flex gap-2">
+                <li key={i} className="grid grid-cols-[2.5rem_minmax(0,1fr)] gap-x-2 rounded-lg bg-zinc-50 px-2 py-2 text-sm dark:bg-zinc-800/70">
                   <span className="text-[10px] text-zinc-400 tabular-nums w-10 shrink-0 pt-0.5">{String(Math.floor(t / 60)).padStart(2, '0')}:{String(t % 60).padStart(2, '0')}</span>
-                  <span className={`shrink-0 font-medium ${String(s.speaker).toLowerCase() === 'me' ? 'text-emerald-700 dark:text-emerald-400' : 'text-sky-700 dark:text-sky-400'}`}>{s.speaker || '—'}</span>
-                  <span dir="auto" className="text-zinc-700 dark:text-zinc-300 break-words">{s.text}</span>
+                  <span className={`min-w-0 truncate text-xs font-medium ${String(s.speaker).toLowerCase() === 'me' ? 'text-emerald-700 dark:text-emerald-400' : 'text-sky-700 dark:text-sky-400'}`}>{s.speaker || '—'}</span>
+                  <span dir="auto" className="col-start-2 min-w-0 break-words text-zinc-700 dark:text-zinc-300">{s.text}</span>
                 </li>
               )
             })}

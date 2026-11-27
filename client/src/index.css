@@ -47,3 +47,33 @@
     animation: shimmer 2s ease-in-out infinite;
   }
 }
+
+.pingo-signin {
+  background-image: radial-gradient(ellipse at 50% 0%, rgb(156 246 217 / 0.35), transparent 60%);
+}
+
+.dark .pingo-signin {
+  background-image: radial-gradient(ellipse at 50% 0%, rgb(16 59 57 / 0.75), transparent 60%);
+}
+
+@media (max-width: 767px) {
+  .pingo-mobile-header {
+    padding-top: max(0.375rem, env(safe-area-inset-top));
+    padding-left: max(0.5rem, env(safe-area-inset-left));
+    padding-right: max(0.5rem, env(safe-area-inset-right));
+  }
+
+  .pingo-content {
+    padding: 1rem max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  }
+
+  .pingo-drawer {
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  input:not([type='checkbox']):not([type='radio']), select, textarea {
+    font-size: 16px;
+  }
+}

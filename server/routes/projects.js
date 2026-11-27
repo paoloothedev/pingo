@@ -5,6 +5,8 @@ import { canAccessProject } from '../middleware/project.js';
 import { copySetup } from '../lib/workspaceTemplate.js';
 import { removeProjectAuth } from '../whatsapp.js';
 import { removeInboxMedia } from '../lib/waInbox.js';
+import { removeProjectMeetingAudio } from '../lib/meetingAudio.js';
+import { removeChatGptConnection } from '../lib/chatgptAuth.js';
 import { removeProjectAssets } from './assets.js';
 
 const router = Router();
@@ -103,6 +105,7 @@ router.delete('/:id', requirePermission('projects.manage'), (req, res) => {
     db.prepare('DELETE FROM email_campaign_leads WHERE campaign_id IN (SELECT id FROM email_campaigns WHERE project_id = ?)').run(id);
     // Top-level scoped tables
     db.prepare('DELETE FROM leads WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM campaign_runs WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM campaigns WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM stages WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM tags WHERE project_id = ?').run(id);
@@ -131,7 +134,9 @@ router.delete('/:id', requirePermission('projects.manage'), (req, res) => {
     db.prepare('DELETE FROM saved_views WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM duplicate_dismissals WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM activities WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM task_push_devices WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM tasks WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM scheduled_followups WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM sequence_enrollments WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM sequences WHERE project_id = ?').run(id);
     for (const t of ['assets', 'asset_sends', 'followup_templates', 'followup_log', 'migration_025_backup', 'meeting_segments', 'meetings']) db.prepare(`DELETE FROM ${t} WHERE project_id = ?`).run(id);
@@ -145,8 +150,10 @@ router.delete('/:id', requirePermission('projects.manage'), (req, res) => {
   }
 
   removeProjectAuth(id).catch(() => {});
+  removeChatGptConnection(id).catch(() => {});
   removeInboxMedia(id);
   removeProjectAssets(id);
+  removeProjectMeetingAudio(id);
 
   logAudit('delete', 'project', id, project.name, { by: req.user.id }, null);
   res.json({ ok: true });

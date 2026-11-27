@@ -125,10 +125,9 @@ export const isRestricted = (number, now = Date.now()) => !!(number?.restricted_
 
 export const HEALTH_POINTS = {
   disconnect: 15,
-  send_failed: 10,
+  send_failed: 5,
   blocked: 30,
   restricted: 30,
-  low_reply_rate: 20,
   low_delivery_rate: 20,
 };
 export const HEALTH_DECAY_PER_HOUR = 5;

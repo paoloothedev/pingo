@@ -49,7 +49,7 @@ export function getMeeting(projectId, id) {
 
 export function shape(m) {
   let notes = null;
-  try { notes = m.notes ? JSON.parse(m.notes) : null; } catch {}
+  try { notes = typeof m.notes === 'string' ? JSON.parse(m.notes) : m.notes || null; } catch {}
   return { ...m, notes };
 }
 

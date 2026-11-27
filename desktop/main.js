@@ -12,12 +12,23 @@ const { createModelStore } = require('./models');
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const UI_DIR = path.join(__dirname, 'renderer');
 
+const rendererTypes = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.wasm': 'application/wasm',
+};
+const rendererHeaders = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+};
+
 let modelFile = null;
 
 const CONFIG = () => path.join(app.getPath('userData'), 'config.json');
 let win = null;
 let client = null;
-let config = { url: '', workspace: '', token: '', model: 'auto', language: 'arabic', meName: 'Me' };
+let config = { url: '', workspace: '', token: '', model: 'auto', language: 'auto', meName: 'Me' };
 
 function loadConfig() {
   try {
@@ -54,12 +65,21 @@ function createWindow() {
 app.whenReady().then(() => {
   loadConfig();
   modelFile = createModelStore({ dir: path.join(app.getPath('userData'), 'models'), fetch: (u) => net.fetch(u), onProgress: (p) => win?.webContents.send('model:progress', p) });
-  protocol.handle('app', (req) => {
+  protocol.handle('app', async (req) => {
     const { host, pathname } = new URL(req.url);
     if (host === 'ui' && pathname.startsWith('/models/')) return modelFile(decodeURIComponent(pathname.slice('/models/'.length)));
     const file = path.normalize(path.join(UI_DIR, decodeURIComponent(pathname)));
     if (host !== 'ui' || !file.startsWith(UI_DIR + path.sep)) return new Response('Not found', { status: 404 });
-    return net.fetch(pathToFileURL(file).toString());
+    try {
+      const response = await net.fetch(pathToFileURL(file).toString());
+      const headers = new Headers(response.headers);
+      for (const [name, value] of Object.entries(rendererHeaders)) headers.set(name, value);
+      const type = rendererTypes[path.extname(file)];
+      if (type) headers.set('Content-Type', type);
+      return new Response(response.body, { status: response.status, headers });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
   });
   // getDisplayMedia from the page gets the whole PC's sound (what the other people in the meeting say). Windows only.
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {

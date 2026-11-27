@@ -205,3 +205,56 @@ test('follow-ups, templates, assets, meetings and reports stay inside their work
   assert.equal(after.assets_sent.length, 1);
   assert.equal((await A.get('/followups/templates')).body[0].name, 'A follow-up');
 });
+
+test('scheduled follow-ups stay inside their workspace', async () => {
+  await A.put(`/contacts/${a.lead}`, { followup_message: 'A scheduled follow-up', phone: '966500009911' });
+  const s = await A.post(`/followups/${a.lead}/schedule`, { send_at: new Date(Date.now() + 86400000).toISOString() });
+  assert.equal(s.status, 201, JSON.stringify(s.body));
+  assert.ok((await A.get('/followups/scheduled')).body.some(r => r.id === s.body.id));
+  assert.ok(!JSON.stringify((await B.get('/followups/scheduled')).body).includes('A scheduled follow-up'));
+  for (const [method, url, body] of [
+    ['get', `/followups/${a.lead}/schedule`], ['post', `/followups/${a.lead}/schedule`, { send_at: Date.now() + 86400000 }],
+    ['del', `/followups/${a.lead}/schedule`], ['del', `/followups/scheduled/${s.body.id}`],
+  ]) {
+    assert.equal((await B[method](url, body)).status, 404, `${method} ${url}`);
+  }
+  const auto = await B.post('/followups/scheduled/auto', { lead_ids: [a.lead] });
+  assert.equal(auto.status, 400, "another workspace's contacts can't be auto-scheduled");
+  const still = (await A.get(`/followups/${a.lead}/schedule`)).body.item;
+  assert.equal(still.status, 'scheduled');
+  assert.equal(still.text, 'A scheduled follow-up');
+  assert.equal((await A.del(`/followups/scheduled/${s.body.id}`)).body.status, 'cancelled');
+});
+
+test('AI chat, discovery and ChatGPT connection require access to the selected workspace', async () => {
+  assert.equal((await A.put('/ai/settings', { business: 'Private workspace A', persona: 'A-only persona' })).status, 200);
+  assert.equal((await B.get('/ai/settings')).body.persona, '');
+  assert.equal((await B.post('/ai/chat', { messages: [{ role: 'user', content: 'Read workspace A' }] })).status, 409);
+  assert.equal((await B.post('/ai/models', { provider: 'openai', base_url: '' })).status, 400);
+  assert.equal((await B.post('/ai/models', { provider: 'chatgpt' })).status, 409);
+  assert.equal((await B.del('/ai/chatgpt/connect')).status, 200);
+  assert.equal((await A.get('/ai/settings')).body.business, 'Private workspace A');
+});
+
+test('assistant history does not look up ids from another workspace', async () => {
+  assert.deepEqual((await B.get('/ai/chat/history')).body, []);
+  assert.equal((await B.post('/ai/chat/history', { chat_id: 'elsewhere', message: 'Try this' })).status, 404);
+});
+
+test('push reminder preferences only include the requesting workspace', async () => {
+  const { createECDH, randomBytes } = await import('node:crypto');
+  const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/isolation', keys: {
+    p256dh: createECDH('prime256v1').generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url'),
+  } };
+  assert.equal((await A.put('/tasks/reminders', subscription)).status, 200);
+  assert.deepEqual((await B.get('/tasks/reminders')).body.devices, []);
+});
+
+test('campaign preparation lookup and evidence stay within the requesting workspace', async () => {
+  assert.deepEqual((await B.get('/campaign-prep')).body, []);
+  assert.equal((await B.get('/campaign-prep/id-from-elsewhere')).status, 404);
+  assert.equal((await B.get('/campaign-prep/id-from-elsewhere/leads/other/screenshot')).status, 404);
+  assert.equal((await B.post('/ai/chat/confirm-meeting', { chat_id: 'id-from-elsewhere', revision: 1 })).status, 409);
+  assert.equal((await B.get('/reports/campaign-weekly')).body.total.sent, 0);
+  assert.equal((await B.req('PATCH', '/campaign-prep/id-from-elsewhere/leads/other', { decision: 'approved' })).status, 404);
+});

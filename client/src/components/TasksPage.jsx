@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getTasks } from '../api'
 import { TaskRow, NewTask } from './TaskParts'
+import TaskReminders from './TaskReminders'
 
 const TABS = [['overdue', 'Overdue'], ['today', 'Today'], ['week', 'Next 7 days'], ['all', 'All open'], ['done', 'Done']]
 
@@ -34,6 +35,7 @@ export default function TasksPage({ goView, showToast, onCountsChange }) {
         <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">Tasks</h1>
         <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">Follow-ups and reminders: yours, and the ones the AI and sequences create.</p>
       </div>
+      <TaskReminders />
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 mb-4">
         <NewTask onCreated={() => { load(); onCountsChange?.() }} showToast={showToast} />
       </div>

@@ -5,6 +5,7 @@ export default {
   theme: {
     extend: {
       colors: {
+        pingo: { ink: '#103b39', mint: '#9cf6d9', rail: '#102623' },
         surface: {
           DEFAULT: '#0f0f11',
           card: '#18181b',

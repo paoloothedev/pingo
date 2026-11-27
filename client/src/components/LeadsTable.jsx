@@ -1,3 +1,4 @@
+import LeadQualification from './LeadQualification'
 import { useState, useEffect, useCallback } from 'react'
 import { motion } from 'framer-motion'
 import {
@@ -50,6 +51,7 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
   const [fSort, setFSort] = useState('')
   const [checkingWa, setCheckingWa] = useState(false)
   const [fPhone, setFPhone] = useState('')
+  const [qualification, setQualification] = useState('')
   const [fStage, setFStage] = useState('')
   const [fCampUse, setFCampUse] = useState('')
   const [fSocial, setFSocial] = useState(false)
@@ -86,6 +88,7 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
       if (fWa) params.waStatus = fWa
       if (fSort === 'score') { params.sortBy = 'score'; params.sortOrder = 'desc' }
       if (fPhone) params.phoneStatus = fPhone
+      if (qualification) params.qualification = qualification
       if (fStage) params.stage = fStage
       if (fCampUse) params.campaignUse = fCampUse
       if (fSocial) params.hasSocial = 'true'
@@ -106,9 +109,9 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
       setTotal(data.total)
       setSelected(new Set())
     } catch {}
-  }, [search, fReady, fWa, fSort, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom, page, limit])
+  }, [search, fReady, fWa, fSort, fPhone, qualification, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom, page, limit])
 
-  useEffect(() => { setPage(1) }, [search, fReady, fWa, fSort, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom])
+  useEffect(() => { setPage(1) }, [search, fReady, fWa, fSort, fPhone, qualification, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom])
   useEffect(() => { getCategories().then(setCategories).catch(() => {}) }, [refreshId])
 
   // Saved views store the whole filter state
@@ -118,9 +121,10 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
     ? byUse.filter(t => !q || t.name.toLowerCase().includes(q) || fTag.includes(t.id))
     : byUse.filter((t, i) => i < TOP_TAGS || fTag.includes(t.id))
 
-  const currentFilters = () => ({ search, fReady, fWa, fSort, fPhone, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom })
+  const currentFilters = () => ({ search, fReady, fWa, fSort, fPhone, qualification, fStage, fCampUse, fSocial, fTag, fTagNot, fTagMode, fCategory, fLifecycle, fOwner, fCustom })
   const applyFilters = (f = {}) => {
     setSearch(f.search || ''); setFReady(f.fReady || ''); setFWa(f.fWa || ''); setFSort(f.fSort || ''); setFPhone(f.fPhone || ''); setFStage(f.fStage || '')
+    setQualification(f.qualification || '')
     setFCampUse(f.fCampUse || ''); setFSocial(!!f.fSocial); setFTag(f.fTag || []); setFTagNot(!!f.fTagNot)
     setFTagMode(f.fTagMode || 'any'); setFCategory(f.fCategory || ''); setFLifecycle(f.fLifecycle || ''); setFOwner(f.fOwner || ''); setFCustom(f.fCustom || {})
   }
@@ -313,6 +317,8 @@ export default function LeadsTable({ stages, tags, campaigns, refreshId, openLea
           <option value="valid">Valid phone</option>
           <option value="invalid">Invalid/missing phone</option>
         </select>
+        <LeadQualification value={qualification} onChange={setQualification}
+          className="h-9 rounded-lg border border-zinc-300 bg-white px-2 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300" />
         <select value={fStage} onChange={e => setFStage(e.target.value)}
           className="h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-700 dark:text-zinc-300 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors">
           <option value="">Stage: any</option>

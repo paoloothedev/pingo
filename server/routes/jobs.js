@@ -516,11 +516,12 @@ async function runJob(projectId, jobId) {
         }
       }
 
+      const newChat = mi === 0 && cc.newChat;
       let text = render(messages[mi], leadData);
-      if (mi === 0 && cc.newChat) text = withOptOut(text, limits);
+      if (newChat) text = withOptOut(text, limits);
       for (let tries = 0; tries < 5 && sameTextCount(projectId, text) >= limits.maxSameTextCount; tries++) {
         text = render(messages[mi], leadData);
-        if (mi === 0 && cc.newChat) text = withOptOut(text, limits);
+        if (newChat) text = withOptOut(text, limits);
       }
       if (!text.trim()) {
         failed = { status: 'skipped', error: 'Message would be empty (no saved draft for {{message}} or {{followup}})' };
@@ -535,11 +536,11 @@ async function runJob(projectId, jobId) {
         const sent = await sendHumanMessage(projectId, phone, text, {
           typingMsPerChar: uniformBetween(limits.typingMsPerCharMin, limits.typingMsPerCharMax), spin: false,
         });
-        recordSent({ projectId, phone, leadId: jl.lead_id, jobId, jobLeadId: jl.id, waMsgId: sent?.key?.id, text, newChat: cc.newChat });
+        recordSent({ projectId, phone, leadId: jl.lead_id, jobId, jobLeadId: jl.id, waMsgId: sent?.key?.id, text, newChat });
         recordOutbound({ projectId, phone, leadId: jl.lead_id, waMsgId: sent?.key?.id, text, source: 'broadcast', jobId, senderPhone: getStatus(projectId).phone });
         countSent(projectId);
         state.consecutiveFails = 0;
-        console.log(`[wa:${projectId}] Sent part ${mi + 1}/${messages.length} to ${phone}${cc.newChat ? ' (new chat)' : ''}`);
+        console.log(`[wa:${projectId}] Sent part ${mi + 1}/${messages.length} to ${phone}${newChat ? ' (new chat)' : ''}`);
       } catch (err) {
         if (err.message.startsWith('Account restricted')) {
           restrictNumber(projectId, err.message);
@@ -550,7 +551,7 @@ async function runJob(projectId, jobId) {
           return;
         }
         state.consecutiveFails++;
-        addHealthEvent(projectId, 'send_failed', `${phone}: ${err.message}`);
+        if (newChat) addHealthEvent(projectId, 'send_failed', `${phone}: ${err.message}`);
         console.log(`[wa:${projectId}] Failed to ${phone}: ${err.message} (consecutive: ${state.consecutiveFails})`);
         failed = { status: 'failed', error: err.message || 'Send failed' };
         break;
@@ -565,7 +566,7 @@ async function runJob(projectId, jobId) {
       // A broadcast of {{followup}} drafts: each one counts as that contact's next follow-up
       if (usesFollowup(messages)) { try { recordFollowup(projectId, jl.lead_id, { channel: 'broadcast', text: render(messages.join('\n'), leadData) }); } catch (err) { console.error('[followups]', err.message); } }
     }
-    checkRates(projectId);
+    if (cc.newChat && !failed) checkRates(projectId);
 
     if (state.consecutiveFails >= MAX_CONSECUTIVE_FAILS) {
       state.consecutiveFails = 0;

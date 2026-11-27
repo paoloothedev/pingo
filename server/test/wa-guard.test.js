@@ -63,16 +63,17 @@ test('per-minute cap makes the gate wait', () => {
 });
 
 test('new-chat daily cap and warm-up day 0', () => {
-  // The first messages sent above count: move them out of the last hour so only the daily cap is tested here
-  db.prepare('UPDATE wa_sends SET sent_at = sent_at - 2 * 3600 * 1000 WHERE project_id = ?').run(pid);
+  // Keep the send and the check on the same day, even when the tests run around midnight.
+  const now = Date.UTC(2026, 11, 1, 12);
+  db.prepare('UPDATE wa_sends SET sent_at = ? WHERE project_id = ?').run(now - 2 * 3600 * 1000, pid);
   G.saveLimits(pid, { maxMessagesPerMinute: 10, maxNewChatsPerDay: 1 });
-  const g = G.gate(pid, { phone: '201000000077', newChat: true });
+  const g = G.gate(pid, { phone: '201000000077', newChat: true, now });
   assert.equal(g.ok, false);
   assert.match(g.reason, /new-chat limit/);
   G.saveLimits(pid, { warmup: true, maxNewChatsPerDay: 40 });
-  G.setWarmupStart(pid, Date.now() - 1000);
-  assert.match(G.gate(pid, { phone: '201000000078', newChat: true }).reason, /Warm-up/);
-  assert.equal(G.gate(pid, { phone: '201000000078', newChat: false }).ok, true, 'warm-up only limits new chats');
+  G.setWarmupStart(pid, now - 1000);
+  assert.match(G.gate(pid, { phone: '201000000078', newChat: true, now }).reason, /Warm-up/);
+  assert.equal(G.gate(pid, { phone: '201000000078', newChat: false, now }).ok, true, 'warm-up only limits new chats');
   G.saveLimits(pid, { warmup: false });
 });
 
@@ -80,12 +81,13 @@ test('health events add up; 85+ is a 48 h hard stop with an alert', () => {
   G.addHealthEvent(pid, 'disconnect');
   G.addHealthEvent(pid, 'send_failed');
   let h = G.healthStatus(pid);
-  assert.equal(h.score, 25);
+  assert.equal(h.score, 20);
   assert.equal(h.level, 'good');
   G.addHealthEvent(pid, 'restricted');
   assert.equal(G.healthStatus(pid).level, 'warning');
-  G.addHealthEvent(pid, 'low_reply_rate');
+  G.addHealthEvent(pid, 'disconnect');
   G.addHealthEvent(pid, 'low_delivery_rate');
+  G.addHealthEvent(pid, 'send_failed');
   h = G.healthStatus(pid);
   assert.equal(h.level, 'stopped');
   assert.ok(h.paused_until > Date.now() + 47 * 3600 * 1000);
@@ -94,6 +96,17 @@ test('health events add up; 85+ is a 48 h hard stop with an alert', () => {
   assert.equal(g.ok, false);
   assert.match(g.reason, /hard stop/);
   assert.ok(h.events.some(e => e.type === 'hard_stop'));
+});
+
+test('rejected follow-ups and unknown messages do not add health points', () => {
+  const projectId = 'proj_ack_health';
+  db.prepare('INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)').run(projectId, 'ACK health', Date.now());
+  G.recordSent({ projectId, phone: PHONE, waMsgId: 'ACK_FIRST', text: 'Hello', newChat: true });
+  G.recordSent({ projectId, phone: PHONE, waMsgId: 'ACK_FOLLOWUP', text: 'Following up', newChat: false });
+  for (const id of ['ACK_UNKNOWN', 'ACK_FOLLOWUP']) G._onEvent({ projectId, type: 'ack', id, status: 0 });
+  assert.equal(G.healthStatus(projectId).score, 0);
+  G._onEvent({ projectId, type: 'ack', id: 'ACK_FIRST', status: 0 });
+  assert.equal(G.healthStatus(projectId).score, 5);
 });
 
 test('failed connection attempts before a number is linked do not hurt its health', () => {

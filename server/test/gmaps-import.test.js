@@ -22,6 +22,7 @@ before(async () => {
 after(async () => { await srv?.stop(); });
 
 test('Google Maps import creates a company per business and links the contact', async () => {
+  assert.ok((await D.get('/gmaps/jobs/job1')).body.results.every(result => !result.existing));
   const r = await D.post('/gmaps/jobs/job1/import', { skipDupes: false });
   assert.equal(r.status, 200, JSON.stringify(r.body));
 
@@ -37,4 +38,14 @@ test('Google Maps import creates a company per business and links the contact', 
   const contacts = (await D.get('/contacts?source=gmaps')).body;
   assert.equal(contacts.length, 3);
   assert.ok(contacts.every(c => c.company));
+  assert.equal(r.body.lead_ids.length, 3);
+  const detail = (await D.get('/gmaps/jobs/job1')).body;
+  assert.ok(detail.results.every(result => result.existing));
+  assert.deepEqual(detail.outcomes, { contacts: 3, replied: 0, with_deals: 0, won: 0 });
+  const missingSite = (await D.get('/contacts?source=gmaps&qualification=phone_no_website')).body;
+  assert.equal(missingSite.length, 2);
+  const retry = await D.post('/gmaps/jobs/job1/import', { selectedIndices: [1] });
+  assert.equal(retry.body.added, 0);
+  assert.equal(retry.body.lead_ids.length, 1);
+  assert.equal((await D.get('/gmaps/jobs/job1')).body.outcomes.contacts, 3);
 });

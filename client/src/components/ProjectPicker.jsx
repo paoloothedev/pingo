@@ -1,3 +1,5 @@
+import InstallPingo from './InstallPingo'
+import PingoBrand from './PingoBrand'
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
@@ -102,10 +104,10 @@ export default function ProjectPicker({ user, onLogout, darkMode, toggleDarkMode
       <header className="border-b border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-sm sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 md:px-8 h-14 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.2)]" />
-            <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight">Pingo</span>
+            <PingoBrand compact />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 sm:gap-2">
+            <InstallPingo iconOnly className="size-11 justify-center text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800" />
             <button
               onClick={toggleDarkMode}
               className="flex items-center justify-center w-9 h-9 rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"

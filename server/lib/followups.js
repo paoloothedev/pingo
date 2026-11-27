@@ -232,7 +232,7 @@ function lastMessages(projectId, leadIds) {
   if (!leadIds.length) return out;
   const db = getDB();
   const q = db.prepare(`SELECT m.direction, m.type, m.text, m.at FROM wa_inbox_messages m JOIN wa_inbox_chats c ON c.id = m.chat_id AND c.project_id = m.project_id
-    WHERE m.project_id = ? AND c.lead_id = ? AND m.direction = ? AND m.deleted_at IS NULL ORDER BY m.at DESC LIMIT 1`);
+    WHERE m.project_id = ? AND c.hidden = 0 AND c.lead_id = ? AND m.direction = ? AND m.deleted_at IS NULL ORDER BY m.at DESC LIMIT 1`);
   for (const id of leadIds) {
     const shape = (m) => m ? { text: m.text || `[${m.type}]`, at: m.at } : null;
     out.set(id, { in: shape(q.get(projectId, id, 'in')), out: shape(q.get(projectId, id, 'out')) });
@@ -245,7 +245,9 @@ export function queue(projectId, { now = Date.now(), limit = 200 } = {}) {
   const w = queueWhere(projectId, now);
   const rows = db.prepare(`SELECT l.id, l.name, l.phone, l.email, l.category, l.stage_id, l.followup_message, l.next_followup_at, l.followups_sent,
       l.last_outbound_at, l.last_inbound_at, l.next_step, l.temperature, l.offer_quoted, l.segment, l.followup_template_id, l.stage_suggestion,
-      l.meeting_at, l.message, s.name AS stage_name
+      l.meeting_at, l.message, s.name AS stage_name,
+      (SELECT c.id FROM wa_inbox_chats c WHERE c.project_id = l.project_id AND c.lead_id = l.id AND c.hidden = 0
+        ORDER BY c.last_message_at DESC LIMIT 1) AS chat_id
     FROM leads l LEFT JOIN stages s ON s.id = l.stage_id WHERE ${w.sql} LIMIT ?`).all(...w.args, Math.min(limit, 500));
   const sod = startOfDay(now);
   const reason = (r) => (r.last_inbound_at && r.last_inbound_at > (r.last_outbound_at || 0) && r.last_inbound_at > w.since) ? 'replied' : r.next_followup_at < sod ? 'overdue' : 'due';
@@ -256,7 +258,8 @@ export function queue(projectId, { now = Date.now(), limit = 200 } = {}) {
     || ((a.reason === 'replied' ? a.last_inbound_at : a.next_followup_at) - (b.reason === 'replied' ? b.last_inbound_at : b.next_followup_at)));
   const last = lastMessages(projectId, items.map(i => i.id));
   const assets = db.prepare('SELECT name, kind, sent_at FROM asset_sends WHERE project_id = ? AND lead_id = ? ORDER BY sent_at DESC LIMIT 5');
-  return { items: items.map(i => ({ ...i, last_in: last.get(i.id)?.in || null, last_out: last.get(i.id)?.out || null, assets_sent: assets.all(projectId, i.id) })), counts: queueCounts(projectId, now) };
+  const sched = db.prepare("SELECT id, send_at, status, reason FROM scheduled_followups WHERE project_id = ? AND lead_id = ? AND status IN ('scheduled','sending')");
+  return { items: items.map(i => ({ ...i, last_in: last.get(i.id)?.in || null, last_out: last.get(i.id)?.out || null, assets_sent: assets.all(projectId, i.id), scheduled: sched.get(projectId, i.id) || null })), counts: queueCounts(projectId, now) };
 }
 
 // ── Templates ───────────────────────────────────────────────────

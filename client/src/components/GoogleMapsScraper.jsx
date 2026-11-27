@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { MagnifyingGlass, Trash, Check, ArrowClockwise, DownloadSimple, MapPin, CaretDown, CaretUp, FileCsv, Plus } from '@phosphor-icons/react'
-import { scrapeGmaps, getGmapsJobs, getGmapsJob, deleteGmapsJob, importGmapsJob, downloadGmapsCSV } from '../api'
+import { MagnifyingGlass, Trash, Check, ArrowClockwise, DownloadSimple, FileCsv } from '@phosphor-icons/react'
+import LeadQualification, { matchesQualification } from './LeadQualification'
+import { canI } from '../permissions'
+import { getCurrentProjectId, addLeadsToCampaign, getViews, createView, scrapeGmaps, getGmapsJobs, getGmapsJob, deleteGmapsJob, importGmapsJob, downloadGmapsCSV } from '../api'
 
 const PRESET_LOCATIONS = [
   { name: 'United Kingdom', geo: '51.5074,-0.1278', zoom: 6, lang: 'en' },
@@ -31,10 +33,26 @@ const QUICK_KEYWORDS = [
   'lawyers', 'real estate agents', 'fitness centers', 'spas',
 ]
 
-export default function GoogleMapsScraper({ showToast, refresh, goView }) {
+const field = 'w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100'
+const smallField = 'h-8 max-w-full rounded-lg border border-zinc-300 bg-white px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200'
+
+function readSearches(key) {
+  try { return JSON.parse(localStorage.getItem(key) || '[]') } catch { return [] }
+}
+
+export default function GoogleMapsScraper({ showToast, refresh, goView, campaigns = [] }) {
+  const storageKey = `maps-searches:${getCurrentProjectId()}`
+  const [searches, setSearches] = useState(() => readSearches(storageKey))
+  const [location, setLocation] = useState('')
+  const [qualification, setQualification] = useState('')
+  const [resultStatus, setResultStatus] = useState('')
+  const [campaignId, setCampaignId] = useState('')
+  const [views, setViews] = useState([])
+  const [viewName, setViewName] = useState('')
+  const canAddToCampaign = canI('campaigns.edit')
   const [jobName, setJobName] = useState('')
   const [keywords, setKeywords] = useState('')
-  const [geoInput, setGeoInput] = useState('51.5074,-0.1278')
+  const [geoInput, setGeoInput] = useState('')
   const [zoom, setZoom] = useState(12)
   const [depth, setDepth] = useState(10)
   const [lang, setLang] = useState('en')
@@ -45,67 +63,118 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
   const [selectedResults, setSelectedResults] = useState(new Set())
   const [importing, setImporting] = useState(false)
   const [checkWA, setCheckWA] = useState(false)
-  const [autoImport, setAutoImport] = useState(true)
+  const [autoImport, setAutoImport] = useState(false)
+  const initialJobs = useRef(true)
+  const activeJob = useRef(selectedJob)
+  activeJob.current = selectedJob
 
   const loadJobs = useCallback(async () => {
     try {
       const data = await getGmapsJobs()
       setJobs(data)
+      if (initialJobs.current) {
+        initialJobs.current = false
+        const active = data.find(job => job.status === 'running' || job.status === 'pending')
+        if (active) { setSelectedJob(active.id); setJobDetail(active) }
+      }
     } catch {}
   }, [])
 
-  useEffect(() => { loadJobs() }, [loadJobs])
+  useEffect(() => { loadJobs(); getViews('contact').then(setViews).catch(() => {}) }, [loadJobs])
+
+  const saveSearch = (item, saved) => {
+    const id = JSON.stringify(item)
+    const next = [{ ...item, id, saved: saved ?? searches.find(search => search.id === id)?.saved ?? false },
+      ...searches.filter(search => search.id !== id)]
+    const retained = [...next.filter(search => search.saved), ...next.filter(search => !search.saved).slice(0, 6)]
+    setSearches(retained)
+    try { localStorage.setItem(storageKey, JSON.stringify(retained)) } catch {}
+  }
+  const searchValues = () => ({ keywords: keywords.trim(), location: location.trim(), geo: geoInput, zoom, depth, lang })
+  const reuseSearch = (id) => {
+    const previous = searches.find(search => search.id === id)
+    if (!previous) return
+    setKeywords(previous.keywords); setLocation(previous.location); setGeoInput(previous.geo)
+    setZoom(previous.zoom); setDepth(previous.depth); setLang(previous.lang)
+  }
+  const saveQualificationView = async event => {
+    event.preventDefault()
+    if (!viewName.trim() || !qualification) return
+    try {
+      await createView({ entity: 'contact', name: viewName.trim(), filters: { qualification } })
+      setViews(await getViews('contact'))
+      setViewName('')
+      showToast('Qualification view saved.')
+    } catch (err) { showToast(err.message, true) }
+  }
 
   useEffect(() => {
     if (!selectedJob) return
-    const interval = setInterval(async () => {
+    let active = true
+    let timer
+    const poll = async () => {
       try {
         const detail = await getGmapsJob(selectedJob)
+        if (!active) return
         setJobDetail(detail)
-        // An auto-import runs right after the scrape finishes: keep polling until it's in
-        const importing = detail.options?.autoImport && detail.result_count > 0 && !detail.imported && !detail.import_error
-        if (detail.status === 'failed' || detail.status === 'no_results' || (detail.status === 'completed' && !importing)) {
-          clearInterval(interval)
+        const waitingForImport = detail.options?.autoImport && detail.result_count > 0 && !detail.imported && !detail.import_error
+        if (detail.status === 'failed' || detail.status === 'no_results' || (detail.status === 'completed' && !waitingForImport)) {
           loadJobs()
           if (detail.imported && refresh) refresh()
+          return
         }
-      } catch {}
-    }, 2000)
-    return () => clearInterval(interval)
+      } catch (err) {
+        if (!active) return
+        if (err.message === 'Job not found') { setJobDetail(null); setSelectedJob(null); return }
+      }
+      if (active) timer = setTimeout(poll, 2000)
+    }
+    poll()
+    return () => { active = false; clearTimeout(timer) }
+
   }, [selectedJob, loadJobs])
 
-  const handleScrape = async () => {
-    const rawLines = keywords.split('\n').map(q => q.trim()).filter(Boolean)
-    if (!rawLines.length) { showToast('Enter at least one keyword.', true); return }
-
-    const queryList = rawLines
-
+  const startSearch = async (data) => {
     setScraping(true)
     try {
-      const data = {
-        name: jobName.trim() || queryList[0],
-        queries: queryList,
-        depth,
-        lang,
-        geo: geoInput.trim(),
-        zoom,
-        autoImport,
-        checkWhatsApp: autoImport && checkWA,
-      }
       const res = await scrapeGmaps(data)
+      setSelectedResults(new Set())
+      setResultStatus('')
       setSelectedJob(res.job_id)
       setJobDetail({ id: res.job_id, status: 'pending', name: data.name, queries: data.queries })
-      setJobName('')
-      showToast(`Scrape job started: ${data.name}`)
       loadJobs()
+      return true
     } catch (err) {
-      showToast(err.message || 'Failed to start scrape.', true)
+      showToast(err.message || 'Could not start the search.', true)
+      return false
+    } finally {
+      setScraping(false)
     }
-    setScraping(false)
   }
 
-  const addQuickKeyword = (kw) => {
-    setKeywords(k => k ? k.trim() + '\n' + kw : kw)
+  const handleScrape = async (event) => {
+    event.preventDefault()
+    const item = searchValues()
+    const terms = item.keywords.split('\n').map(q => q.trim()).filter(Boolean)
+    if (!terms.length || (!item.location && !item.geo.trim())) {
+      showToast('Enter a business type and a location.', true)
+      return
+    }
+    const queries = terms.map(term => [term, item.location].filter(Boolean).join(' in '))
+    const started = await startSearch({
+      name: jobName.trim() || queries[0], queries, depth, lang, geo: geoInput.trim(), zoom,
+      autoImport, checkWhatsApp: autoImport && checkWA,
+    })
+    if (started) saveSearch(item)
+  }
+
+  const retryFailed = () => {
+    const { depth, lang, geo, zoom, autoImport, checkWhatsApp } = jobDetail.options || {}
+    return startSearch({
+      name: `Retry · ${jobDetail.name}`,
+      queries: jobDetail.query_errors.map(error => error.query),
+      depth, lang, geo, zoom, autoImport, checkWhatsApp,
+    })
   }
 
   const handleDownload = async (id) => {
@@ -130,23 +199,39 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
 
   const handleImport = async () => {
     if (!jobDetail || !jobDetail.results?.length) return
+    const projectId = getCurrentProjectId()
     setImporting(true)
     try {
-      const indices = selectedResults.size > 0 ? [...selectedResults] : undefined
+      const indices = selectedResults.size > 0 ? [...selectedResults] : visibleResults.map(row => row.index)
+      if (!indices.length) return
       const res = await importGmapsJob(selectedJob, { skipDupes: true, selectedIndices: indices, checkWhatsApp: checkWA })
+      if (getCurrentProjectId() !== projectId) return
       let msg = `Imported ${res.added} leads (${res.skipped} skipped).`
       if (res.waResults) {
         const notWA = res.waResults.filter(r => !r.exists).length
         if (notWA > 0) msg += ` ${notWA} not on WhatsApp.`
       }
-      showToast(msg)
+      if (campaignId && res.lead_ids?.length) {
+        try {
+          const result = await addLeadsToCampaign(campaignId, res.lead_ids)
+          msg += ` ${result.added || 0} added to the campaign.`
+        } catch (err) {
+          showToast(`${msg} Campaign update failed: ${err.message}`, true)
+          msg = ''
+        }
+      }
+      if (msg) showToast(msg)
       if (refresh) refresh()
-      setSelectedResults(new Set())
-      setJobDetail(await getGmapsJob(selectedJob))
+      if (activeJob.current === selectedJob) {
+        const detail = await getGmapsJob(selectedJob)
+        if (activeJob.current === selectedJob) { setSelectedResults(new Set()); setJobDetail(detail) }
+      }
+      loadJobs()
     } catch (err) {
       showToast(err.message || 'Failed to import.', true)
+    } finally {
+      setImporting(false)
     }
-    setImporting(false)
   }
 
   const toggleResult = (idx) => {
@@ -156,137 +241,24 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
     setSelectedResults(next)
   }
 
-  const toggleAllResults = () => {
-    if (!jobDetail?.results) return
-    if (selectedResults.size === jobDetail.results.length) {
-      setSelectedResults(new Set())
-    } else {
-      setSelectedResults(new Set(jobDetail.results.map((_, i) => i)))
-    }
-  }
-
   const results = jobDetail?.results || []
-  const queryCount = keywords.split('\n').filter(q => q.trim()).length
+  const visibleResults = results.map((result, index) => ({ result, index })).filter(({ result }) =>
+    matchesQualification(qualification, result) &&
+    (!resultStatus || (resultStatus === 'existing' ? result.existing : !result.existing)))
+  const allSelected = visibleResults.length > 0 && visibleResults.every(({ index }) => selectedResults.has(index))
+  const toggleAllResults = () => {
+    setSelectedResults(allSelected ? new Set() : new Set(visibleResults.map(({ index }) => index)))
+  }
 
   return (
     <div className="max-w-[1400px] mx-auto">
-      <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 mb-1">Google Maps Scraper</h1>
+      <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 mb-1">Find Businesses</h1>
       <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-6">Search Google Maps by keywords and import businesses as leads.</p>
-
-      <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
-        className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-900/50 mb-6">
-        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-4">New Scrape Job</h2>
-        <div className="space-y-3">
-          <div>
-            <label className="block text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider mb-1.5">Job Name</label>
-            <input type="text" value={jobName} onChange={e => setJobName(e.target.value)}
-              placeholder="e.g. London Restaurants, Dubai Hotels..."
-              className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors" />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider mb-1.5">
-                <MapPin size={10} className="inline mr-1" /> Coordinates (lat,lon)
-              </label>
-              <input type="text" value={geoInput} onChange={e => setGeoInput(e.target.value)}
-                placeholder="51.5074,-0.1278"
-                className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 font-mono placeholder-zinc-400 dark:placeholder-zinc-500 outline-none focus:ring-1 focus:ring-emerald-500/40" />
-              <div className="flex flex-wrap gap-1 mt-1.5">
-                {PRESET_LOCATIONS.map(p => (
-                  <button key={p.name} onClick={() => { setGeoInput(p.geo); setZoom(p.zoom); if (p.lang) setLang(p.lang) }}
-                    className={`px-2 h-5 rounded text-[9px] font-medium transition-colors ${
-                      geoInput === p.geo
-                        ? 'bg-emerald-500 text-white'
-                        : 'border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-700/50'
-                    }`}>
-                    {p.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider mb-1.5">Zoom</label>
-              <div className="flex items-center gap-2">
-                <input type="range" min="1" max="21" value={zoom} onChange={e => setZoom(parseInt(e.target.value))}
-                  className="flex-1 accent-emerald-500" />
-                <span className="font-mono text-xs text-zinc-700 dark:text-zinc-300 w-6 text-right">{zoom}</span>
-              </div>
-              <p className="text-[9px] text-zinc-400 dark:text-zinc-500 mt-1">1=world, 6=country, 12=city, 15=street</p>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider mb-1.5">Quick Keywords</label>
-              <div className="flex flex-wrap gap-1">
-                {QUICK_KEYWORDS.map(kw => (
-                  <button key={kw} onClick={() => addQuickKeyword(kw)}
-                    className="px-2 h-6 rounded text-[10px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-700/50 transition-colors whitespace-nowrap">
-                    {kw}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider mb-1.5">Keywords (one per line)</label>
-            <textarea value={keywords} onChange={e => setKeywords(e.target.value)} rows={4}
-              placeholder={"restaurants\ndentists\ngyms\nhotels"}
-              className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 outline-none focus:ring-1 focus:ring-emerald-500/40 focus:border-emerald-500 transition-colors font-mono" />
-            <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1">
-              {queryCount > 0 ? `${queryCount} keyword${queryCount > 1 ? 's' : ''} will be scraped` : 'Enter keywords to search'}
-              {geoInput.trim() && <span className="text-emerald-600 dark:text-emerald-400 ml-1">@ {geoInput} zoom:{zoom}</span>}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
-            <label className="flex items-center gap-1.5">
-              Depth:
-              <input type="range" min="3" max="20" value={depth} onChange={e => setDepth(parseInt(e.target.value))}
-                className="w-24 accent-emerald-500" />
-              <span className="font-mono text-zinc-700 dark:text-zinc-300 w-6 text-right">{depth}</span>
-            </label>
-            <label className="flex items-center gap-1.5">
-              Language:
-              <select value={lang} onChange={e => setLang(e.target.value)}
-                className="h-7 px-2 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 outline-none">
-                <option value="en">English</option>
-                <option value="de">German</option>
-                <option value="fr">French</option>
-                <option value="es">Spanish</option>
-                <option value="ar">Arabic</option>
-                <option value="pt">Portuguese</option>
-                <option value="tr">Turkish</option>
-                <option value="it">Italian</option>
-                <option value="nl">Dutch</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-700 dark:text-zinc-300">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input type="checkbox" checked={autoImport} onChange={e => setAutoImport(e.target.checked)} className="accent-emerald-500" />
-              Add results to Contacts automatically when done
-            </label>
-            {autoImport && (
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input type="checkbox" checked={checkWA} onChange={e => setCheckWA(e.target.checked)} className="accent-emerald-500" />
-                Check who is on WhatsApp
-              </label>
-            )}
-          </div>
-
-          <button onClick={handleScrape} disabled={scraping || !keywords.trim()}
-            className="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg text-xs font-medium bg-emerald-500 text-white hover:bg-emerald-600 transition-colors active:scale-[0.98] disabled:opacity-50">
-            {scraping ? <ArrowClockwise size={14} className="animate-spin" /> : <MagnifyingGlass size={14} weight="bold" />}
-            {scraping ? 'Starting...' : `Scrape${queryCount > 0 ? ` ${queryCount} Keywords` : ''}`}
-          </button>
-        </div>
-      </motion.div>
 
       {selectedJob && jobDetail && (
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
           className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden mb-6">
-          <div className="px-5 py-3.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 px-4 py-3.5 dark:border-zinc-800">
             <div>
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 {jobDetail.name || jobDetail.queries?.[0] || 'Scrape Results'}
@@ -295,7 +267,7 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                 {jobDetail.status === 'pending' && 'Queued — runs after the jobs ahead of it.'}
                 {jobDetail.status === 'running' && (
                   <span className="text-amber-600 dark:text-amber-400">
-                    {jobDetail.progress?.message || jobDetail.current_query || 'Scraping...'}
+                    {jobDetail.current_query ? `Searching ${jobDetail.current_query} · ` : ''}{jobDetail.result_count || 0} businesses found
                   </span>
                 )}
                 {jobDetail.status === 'completed' && (
@@ -311,9 +283,10 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                 )}
                 {jobDetail.import_error && <span className="text-red-500"> · Import failed: {jobDetail.import_error}</span>}
               </p>
-              {jobDetail.query_errors?.length > 0 && jobDetail.status === 'completed' && (
+              {jobDetail.query_errors?.length > 0 && ['completed', 'failed', 'no_results'].includes(jobDetail.status) && (
                 <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
-                  {jobDetail.query_errors.length} keyword{jobDetail.query_errors.length > 1 ? 's' : ''} failed: {jobDetail.query_errors.map(q => q.query).join(', ')}
+                  {jobDetail.query_errors.length === 1 ? 'One search term failed' : `${jobDetail.query_errors.length} search terms failed`} · {jobDetail.query_errors.map(q => q.query).join(', ')}
+                  <button type="button" disabled={scraping} onClick={retryFailed} className="ms-2 font-semibold underline disabled:opacity-50">Retry failed terms</button>
                 </p>
               )}
               {jobDetail.queries?.length > 1 && (
@@ -324,7 +297,7 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {jobDetail.status === 'completed' && jobDetail.result_count > 0 && (
                 <>
                   <button onClick={() => handleDownload(selectedJob)}
@@ -338,11 +311,17 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                       Open Contacts
                     </button>
                   )}
-                  <button onClick={handleImport} disabled={importing}
+                  <button onClick={handleImport} disabled={importing || !visibleResults.length}
                     className="inline-flex items-center gap-1.5 px-4 h-8 rounded-lg text-[11px] font-medium bg-emerald-500 text-white hover:bg-emerald-600 transition-colors active:scale-[0.98] disabled:opacity-50">
                     <DownloadSimple size={12} />
-                    {importing ? 'Importing...' : `${jobDetail.imported ? 'Import again' : 'Import'}${selectedResults.size > 0 ? ` (${selectedResults.size})` : ' All'}`}
+                    {importing ? 'Importing...' : `${campaignId ? 'Add to campaign' : 'Add to Contacts'} (${selectedResults.size || visibleResults.length})`}
                   </button>
+                  {canAddToCampaign && campaigns.length > 0 && (
+                    <select aria-label="Destination campaign" className={smallField} value={campaignId} onChange={e => setCampaignId(e.target.value)}>
+                      <option value="">Contacts only</option>
+                      {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
+                    </select>
+                  )}
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 cursor-pointer select-none">
                     <input type="checkbox" checked={checkWA} onChange={e => setCheckWA(e.target.checked)}
                       className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 text-emerald-500 focus:ring-emerald-500/40" />
@@ -364,16 +343,39 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
             </div>
           )}
 
+          {jobDetail.outcomes && (
+            <dl className="grid grid-cols-2 gap-3 border-b border-zinc-100 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:text-zinc-300 sm:grid-cols-4" aria-label="Search outcomes">
+              {Object.entries({ contacts: 'Contacts from search', replied: 'Contacts who replied', with_deals: 'Contacts with deals', won: 'Contacts with wins' }).map(([key, title]) => (
+                <div key={key}><dt>{title}</dt><dd className="mt-1 text-lg font-semibold text-zinc-900 dark:text-zinc-100">{jobDetail.outcomes[key] || 0}</dd></div>
+              ))}
+            </dl>
+          )}
           {jobDetail.status === 'completed' && results.length > 0 && (
-            <div className="overflow-x-auto">
-              <div className="px-4 py-2 border-b border-zinc-100 dark:border-zinc-800 flex items-center gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 border-b border-zinc-100 px-4 py-3 dark:border-zinc-800">
+                <LeadQualification value={qualification} onChange={value => { setQualification(value); setSelectedResults(new Set()) }} className={smallField} />
+                <select aria-label="Contact status" value={resultStatus} onChange={e => { setResultStatus(e.target.value); setSelectedResults(new Set()) }} className={smallField}>
+                  <option value="">All results</option><option value="new">New</option><option value="existing">Already in Contacts</option>
+                </select>
+                {views.some(view => view.filters?.qualification) && (
+                  <select aria-label="Saved qualification views" value="" className={smallField} onChange={e => { setQualification(e.target.value); setSelectedResults(new Set()) }}>
+                    <option value="">Saved qualification views</option>
+                    {views.filter(view => view.filters?.qualification).map(view => <option key={view.id} value={view.filters.qualification}>{view.name}</option>)}
+                  </select>
+                )}
+                {qualification && <form onSubmit={saveQualificationView} className="flex flex-wrap items-center gap-1">
+                  <input className={smallField} aria-label="Qualification view name" placeholder="View name" value={viewName} onChange={e => setViewName(e.target.value)} maxLength={100} />
+                  <button disabled={!viewName.trim()} className="px-1 text-xs font-medium text-emerald-700 disabled:opacity-40 dark:text-emerald-300">Save view</button>
+                </form>}
                 <button onClick={toggleAllResults}
                   className="inline-flex items-center gap-1 px-2.5 h-7 rounded text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors">
                   <Check size={10} />
-                  {selectedResults.size === results.length ? 'Deselect All' : 'Select All'}
+                  {allSelected ? 'Deselect results' : 'Select results'}
                 </button>
                 <span className="text-[10px] text-zinc-400 dark:text-zinc-500">{selectedResults.size} selected</span>
               </div>
+              {!visibleResults.length && <p className="p-4 text-sm text-zinc-500 dark:text-zinc-400">No businesses match these filters.</p>}
+              <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-zinc-100 dark:border-zinc-800">
@@ -387,7 +389,7 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {results.map((r, i) => (
+                  {visibleResults.map(({ result: r, index: i }) => (
                     <tr key={i} className="border-b border-zinc-50 dark:border-zinc-800/50 hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors cursor-pointer"
                       onClick={() => toggleResult(i)}>
                       <td className="py-2.5 px-3">
@@ -399,6 +401,7 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                       </td>
                       <td className="py-2.5 px-3">
                         <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{r.title || r.name || '-'}</span>
+                        <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">{r.existing ? 'Already in Contacts' : 'New'}</span>
                       </td>
                       <td className="py-2.5 px-3">
                         {r.category && <span className="inline-block px-2 py-0.5 rounded text-[10px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">{r.category}</span>}
@@ -417,15 +420,71 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           )}
         </motion.div>
       )}
 
+      <form onSubmit={handleScrape} className="mb-6 space-y-4 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900 sm:p-5">
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <label className="text-sm font-medium text-zinc-700 dark:text-zinc-200">Business type
+            <textarea value={keywords} onChange={e => setKeywords(e.target.value)} rows={1} dir="auto"
+              placeholder="Dentists" className={`mt-1 block ${field}`} />
+          </label>
+          <label className="text-sm font-medium text-zinc-700 dark:text-zinc-200">City or neighborhood
+            <input value={location} onChange={e => { setLocation(e.target.value); setGeoInput('') }} dir="auto"
+              placeholder="Nasr City, Cairo" className={`mt-1 block ${field}`} />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {QUICK_KEYWORDS.slice(0, 6).map(term => (
+            <button key={term} type="button" onClick={() => setKeywords(term)}
+              className="rounded-full border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800">{term}</button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {searches.length > 0 && (
+            <select aria-label="Saved and recent searches" value="" onChange={e => reuseSearch(e.target.value)} className={smallField}>
+              <option value="">Saved and recent searches</option>
+              {searches.map(search => <option key={search.id} value={search.id}>{search.saved ? 'Saved · ' : ''}{search.keywords.replaceAll('\n', ', ')} · {search.location || search.geo}</option>)}
+            </select>
+          )}
+          <button type="button" disabled={!keywords.trim() || (!location.trim() && !geoInput.trim())}
+            onClick={() => { saveSearch(searchValues(), true); showToast('Search saved.') }}
+            className="px-2 py-1.5 text-xs font-medium text-emerald-700 disabled:opacity-40 dark:text-emerald-300">Save search</button>
+        </div>
+        <details className="border-t border-zinc-100 pt-3 text-sm dark:border-zinc-800">
+          <summary className="cursor-pointer text-zinc-700 dark:text-zinc-300">Advanced options</summary>
+          <div className="mt-3 grid gap-3 text-xs text-zinc-600 dark:text-zinc-300 sm:grid-cols-2">
+            <label>Search name<input value={jobName} onChange={e => setJobName(e.target.value)} className={`mt-1 block ${field}`} /></label>
+            <label>Coordinates (latitude, longitude)<input value={geoInput} onChange={e => setGeoInput(e.target.value)} placeholder="30.0444,31.2357" className={`mt-1 block ${field}`} /></label>
+            <label>Location preset<select className={`mt-1 block ${field}`} value="" onChange={event => {
+              const preset = PRESET_LOCATIONS.find(item => item.name === event.target.value)
+              if (preset) { setLocation(preset.name); setGeoInput(preset.geo); setZoom(preset.zoom); setLang(preset.lang) }
+            }}>
+              <option value="">Choose a preset</option>
+              {PRESET_LOCATIONS.filter(item => item.geo).map(item => <option key={item.name}>{item.name}</option>)}
+            </select></label>
+            <label>Language<select value={lang} onChange={e => setLang(e.target.value)} className={`mt-1 block ${field}`}>
+              {Object.entries({ en: 'English', ar: 'Arabic', de: 'German', fr: 'French', es: 'Spanish', pt: 'Portuguese', tr: 'Turkish', it: 'Italian', nl: 'Dutch' }).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select></label>
+            <label>Search depth · {depth}<input className="mt-2 block w-full accent-emerald-600" type="range" min="1" max="20" value={depth} onChange={e => setDepth(Number(e.target.value))} /></label>
+            <label>Zoom · {zoom}<input className="mt-2 block w-full accent-emerald-600" type="range" min="1" max="21" value={zoom} onChange={e => setZoom(Number(e.target.value))} /></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={autoImport} onChange={e => setAutoImport(e.target.checked)} /> Automatically add businesses to Contacts</label>
+            {autoImport && <label className="flex items-center gap-2"><input type="checkbox" checked={checkWA} onChange={e => setCheckWA(e.target.checked)} /> Check WhatsApp when adding</label>}
+          </div>
+        </details>
+        <button disabled={scraping} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-700">
+          {scraping ? <ArrowClockwise size={16} className="animate-spin" /> : <MagnifyingGlass size={16} />}
+          {scraping ? 'Starting search…' : 'Find businesses'}
+        </button>
+      </form>
+
       <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
         className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Scrape Jobs</h2>
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 px-4 py-3.5 dark:border-zinc-800">
+          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Search history</h2>
           <button onClick={loadJobs}
             className="inline-flex items-center gap-1 px-2.5 h-7 rounded text-[11px] font-medium text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors">
             <ArrowClockwise size={11} /> Refresh
@@ -434,14 +493,14 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
         {jobs.length === 0 ? (
           <div className="p-8 text-center">
             <MagnifyingGlass size={32} className="text-zinc-300 dark:text-zinc-600 mx-auto mb-3" />
-            <p className="text-xs text-zinc-400 dark:text-zinc-500">No scrape jobs yet. Search above to get started.</p>
+            <p className="text-xs text-zinc-400 dark:text-zinc-500">Your past searches will appear here.</p>
           </div>
         ) : (
           <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {jobs.map(job => (
               <div key={job.id} className={`flex items-center gap-3 px-5 py-3 hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors cursor-pointer ${
                 selectedJob === job.id ? 'bg-emerald-50 dark:bg-emerald-900/10' : ''
-              }`} onClick={() => { setSelectedJob(job.id); setJobDetail(null) }}>
+              }`} onClick={() => { setSelectedResults(new Set()); setSelectedJob(job.id); setJobDetail(job) }}>
                 <div className={`w-2 h-2 rounded-full shrink-0 ${
                   job.status === 'completed' ? 'bg-emerald-500' :
                   job.status === 'running' ? 'bg-amber-500 animate-pulse' :
@@ -454,6 +513,9 @@ export default function GoogleMapsScraper({ showToast, refresh, goView }) {
                     {job.status === 'no_results' ? 'no results' : job.status}
                     {job.result_count > 0 && <span className="text-emerald-600 dark:text-emerald-400 font-medium"> · {job.result_count} records</span>}
                     {job.imported && <span> · {job.imported.added} in Contacts</span>}
+                    {job.outcomes && (
+                      <span className="block text-zinc-600 dark:text-zinc-300">{job.outcomes.replied || 0} replied · {job.outcomes.with_deals || 0} with deals · {job.outcomes.won || 0} with wins</span>
+                    )}
                     {job.queries?.length > 1 && <span className="text-zinc-400"> · {job.queries.length} keywords</span>}
                     {job.status === 'failed' && job.error && <span className="text-red-500"> · {job.error}</span>}
                   </span>

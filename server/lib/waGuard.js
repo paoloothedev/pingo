@@ -7,7 +7,7 @@ import { getDB } from '../db.js';
 import { onWaEvent } from '../whatsapp.js';
 import {
   normalizeLimits, currentHealthScore, healthLevel, healthMultiplier, dailyNewChatLimit, warmupNewChatLimit,
-  HEALTH_POINTS, HARD_STOP_SCORE, HARD_STOP_MS, REDUCED_AFTER_STOP_MS, inSendingWindow, nextWindowStart,
+  HEALTH_POINTS, HEALTH_DECAY_PER_HOUR, HARD_STOP_SCORE, HARD_STOP_MS, REDUCED_AFTER_STOP_MS, inSendingWindow, nextWindowStart,
   phoneTimezone, contactCadence, isOptOutReply, normalizeText, daysSince, isRestricted, isComplaintReply,
   RESTRICTION_MS, REWARM_MS, AUTO_PAUSE_MS, REPLY_WINDOW_MS, RESTRICTED_REPLIES_PER_HOUR, REWARM_LIMIT,
 } from './waRules.js';
@@ -224,22 +224,28 @@ export function counts(projectId, now = Date.now()) {
   };
 }
 
-// Reply rate over the last 50 new chats older than 24 h; delivery over the last 30 new chats older than 30 min (first
-// messages to strangers are what WhatsApp judges); plus all messages for the dashboard.
+// Reply rate covers up to 50 new chats after 24 h. First-message delivery uses a two-hour grace
+// period for delayed receipts. Keep the dashboard sample separate from the fresh sample used for pauses.
+function firstMessageDelivery(projectId, now, since = 0) {
+  const { sql: mine, args } = senderFilter(projectId);
+  const rows = getDB().prepare(`SELECT delivered_at FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1
+    AND sent_at > ? AND sent_at <= ? ORDER BY sent_at DESC LIMIT 30`).all(projectId, ...args, since, now - 2 * HOUR);
+  return { sample: rows.length, rate: rows.length ? rows.filter(row => row.delivered_at).length / rows.length : null };
+}
+
 export function rates(projectId, now = Date.now()) {
   const db = getDB();
   const { sql: mine, args } = senderFilter(projectId);
   const chats = db.prepare(`SELECT phone, MAX(replied_at IS NOT NULL) AS replied FROM wa_sends
     WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1 AND sent_at < ? GROUP BY phone ORDER BY MAX(sent_at) DESC LIMIT 50`)
     .all(projectId, ...args, now - DAY);
-  const firsts = db.prepare(`SELECT delivered_at FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND new_chat = 1 AND sent_at < ?
-    ORDER BY sent_at DESC LIMIT 30`).all(projectId, ...args, now - 30 * MIN);
+  const firsts = firstMessageDelivery(projectId, now);
   const msgs = db.prepare(`SELECT delivered_at FROM wa_sends WHERE project_id = ?${mine} AND legacy = 0 AND sent_at < ?
     ORDER BY sent_at DESC LIMIT 100`).all(projectId, ...args, now - 15 * MIN);
   const rate = (rows, key) => rows.length ? rows.filter(r => r[key]).length / rows.length : null;
   return {
     replySample: chats.length, replyRate: rate(chats, 'replied'),
-    newChatDeliverySample: firsts.length, newChatDeliveryRate: rate(firsts, 'delivered_at'),
+    newChatDeliverySample: firsts.sample, newChatDeliveryRate: firsts.rate,
     deliverySample: msgs.length, deliveryRate: rate(msgs, 'delivered_at'),
   };
 }
@@ -282,23 +288,17 @@ export function resumeOutreach(projectId, now = Date.now()) {
   getDB().prepare("INSERT INTO wa_events (project_id, type, points, detail, at, sender_phone) VALUES (?, 'pause_cleared', 0, 'Resumed by the user', ?, ?)").run(projectId, now, n.phone);
 }
 
-// Health penalties, and a 48 h pause when first messages stop arriving or nobody answers. At most once a day each.
+// Pause for sustained low delivery at most once a day. Each pause needs a fresh sample.
 export function checkRates(projectId, now = Date.now()) {
   const n = getNumber(projectId);
-  const r = rates(projectId, now);
-  const db = getDB();
-  if (r.replySample >= 30 && r.replyRate < 0.1 && !(n.reply_check_at > now - DAY)) {
-    const why = `${Math.round(r.replyRate * 100)}% replies over the last ${r.replySample} new chats (under 10 %)`;
-    addHealthEvent(projectId, 'low_reply_rate', why, undefined, now);
-    pauseOutreach(projectId, why, { now });
-    db.prepare('UPDATE wa_number SET reply_check_at = ? WHERE project_id = ?').run(now, projectId);
-  }
-  if (r.newChatDeliverySample >= 20 && r.newChatDeliveryRate < 0.75 && !(n.delivery_check_at > now - DAY)) {
-    const why = `${Math.round(r.newChatDeliveryRate * 100)}% of the last ${r.newChatDeliverySample} first messages were delivered (under 75 %)`;
-    addHealthEvent(projectId, 'low_delivery_rate', why, undefined, now);
-    pauseOutreach(projectId, why, { now });
-    db.prepare('UPDATE wa_number SET delivery_check_at = ? WHERE project_id = ?').run(now, projectId);
-  }
+  if (n.delivery_check_at > now - DAY) return;
+  const { sample, rate } = firstMessageDelivery(projectId, now, n.delivery_check_at ?? 0);
+  if (sample < 20 || rate >= 0.75) return;
+
+  const why = `${Math.round(rate * 100)}% of the last ${sample} first messages were delivered (under 75 %)`;
+  addHealthEvent(projectId, 'low_delivery_rate', why, undefined, now);
+  pauseOutreach(projectId, why, { now });
+  getDB().prepare('UPDATE wa_number SET delivery_check_at = ? WHERE project_id = ?').run(now, projectId);
 }
 
 // ── Gates ───────────────────────────────────────────────────────
@@ -406,6 +406,9 @@ export function healthStatus(projectId, now = Date.now()) {
     score: Math.round(score),
     level: isRestricted(n, now) ? 'restricted' : n.paused_until > now ? 'stopped' : lvl.level,
     multiplier: healthMultiplier(n, now),
+    estimated_normal_at: score >= 30 || n.reduced_until > now
+      ? Math.max(n.reduced_until || 0, now + Math.ceil(Math.max(0, score - 30) / HEALTH_DECAY_PER_HOUR * HOUR) + MIN)
+      : null,
     paused_until: n.paused_until > now ? n.paused_until : null,
     pause_reason: n.paused_until > now ? n.pause_reason || 'Health hard stop' : null,
     restricted_until: isRestricted(n, now) ? n.restricted_until : null,
@@ -440,15 +443,16 @@ function onIncoming(projectId, phone, text, now = Date.now()) {
   if (!p) return;
   markActive(projectId, now);
   db.prepare('UPDATE wa_sends SET replied_at = ? WHERE project_id = ? AND phone = ? AND replied_at IS NULL').run(now, projectId, p);
+  const privateChat = db.prepare('SELECT 1 FROM wa_inbox_chats WHERE project_id = ? AND phone = ? AND hidden = 1').get(projectId, p);
   const complaint = isComplaintReply(text);
-  if (complaint) pauseOutreach(projectId, `+${p} complained: "${String(text).slice(0, 60)}"`, { now, type: 'complaint' });
+  if (complaint) pauseOutreach(projectId, privateChat ? 'A hidden WhatsApp chat reported a complaint' : `+${p} complained: "${String(text).slice(0, 60)}"`, { now, type: 'complaint' });
   if (!complaint && !isOptOutReply(text)) return;
   const ids = new Set(db.prepare('SELECT DISTINCT lead_id FROM wa_sends WHERE project_id = ? AND phone = ? AND lead_id IS NOT NULL').all(projectId, p).map(r => r.lead_id));
   if (!ids.size) return;
   const upd = db.prepare('UPDATE leads SET do_not_contact = 1, updated_at = ? WHERE id = ? AND project_id = ?');
   for (const id of ids) upd.run(now, id, projectId);
   db.prepare('INSERT INTO wa_events (project_id, type, points, detail, at) VALUES (?, ?, 0, ?, ?)')
-    .run(projectId, 'opt_out', `${p} replied "${String(text).slice(0, 40)}" → do not contact`, now);
+    .run(projectId, 'opt_out', privateChat ? 'A hidden WhatsApp chat opted out' : `${p} replied "${String(text).slice(0, 40)}" → do not contact`, now);
 }
 
 // ── Disconnects ─────────────────────────────────────────────────
@@ -561,7 +565,12 @@ function onEvent(e) {
         onUnexpectedClose(e);
       } else if (e.type === 'ack' && e.id) {
         if (e.status >= 3) db.prepare('UPDATE wa_sends SET delivered_at = COALESCE(delivered_at, ?) WHERE wa_msg_id = ? AND project_id = ?').run(Date.now(), e.id, e.projectId);
-        else if (e.status === 0) addHealthEvent(e.projectId, 'send_failed', 'Message rejected (error ack)');
+        else if (e.status === 0) {
+          const { sql: mine, args } = senderFilter(e.projectId);
+          const firstMessage = db.prepare(`SELECT 1 FROM wa_sends WHERE project_id = ?${mine}
+            AND wa_msg_id = ? AND legacy = 0 AND new_chat = 1 LIMIT 1`).get(e.projectId, ...args, e.id);
+          if (firstMessage) addHealthEvent(e.projectId, 'send_failed', 'First message rejected (error ack)');
+        }
       } else if (e.type === 'incoming') {
         onIncoming(e.projectId, e.phone, e.text);
       }

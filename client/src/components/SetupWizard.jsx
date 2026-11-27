@@ -1,3 +1,4 @@
+import PingoBrand from './PingoBrand'
 import { useState } from 'react'
 import { ArrowRight, ArrowLeft, Warning, CheckCircle } from '@phosphor-icons/react'
 import { completeSetup } from '../api'
@@ -46,8 +47,7 @@ export default function SetupWizard({ onDone }) {
     <div className="min-h-[100dvh] flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 p-4">
       <div className="w-full max-w-md">
         <div className="flex items-center gap-2.5 mb-6">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.2)]" />
-          <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight">Set up Pingo</span>
+          <PingoBrand compact />
         </div>
         <div className="flex gap-1.5 mb-5">
           {STEPS.map((s, i) => <div key={s} className={`h-1 flex-1 rounded-full ${i <= step ? 'bg-emerald-500' : 'bg-zinc-200 dark:bg-zinc-800'}`} />)}

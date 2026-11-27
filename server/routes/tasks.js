@@ -4,6 +4,7 @@ import { requirePermission } from './auth.js';
 import { getDB, logAudit } from '../db.js';
 import { isProjectMember } from '../lib/scope.js';
 import { createTask, getTask, decorateTasks, entityOwned, addActivity, PRIORITIES } from '../lib/activities.js';
+import { endpointHash, pushPublicKey, registerTaskPush, validTaskPushSubscription } from '../lib/taskPush.js';
 import { pageParams, runPaged, sendList } from '../lib/paginate.js';
 
 const router = Router();
@@ -45,6 +46,28 @@ router.get('/counts', requirePermission('leads.view', 'deals.view'), (req, res) 
     today: db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE ${mine} AND due_at <= ?`).get(req.project.id, req.user.id, endOfToday()).n,
     open: db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE ${mine}`).get(req.project.id, req.user.id).n,
   });
+});
+
+router.get('/reminders', requirePermission('leads.view', 'deals.view'), (req, res) => {
+  const devices = getDB().prepare('SELECT endpoint FROM task_push_devices WHERE project_id = ? AND account_id = ?')
+    .all(req.project.id, req.user.id);
+  res.set('Cache-Control', 'no-store').json({ public_key: pushPublicKey(), devices: devices.map(device => endpointHash(device.endpoint)) });
+});
+
+router.put('/reminders', requirePermission('leads.view', 'deals.view'), (req, res) => {
+  if (!validTaskPushSubscription(req.body)) return res.status(400).json({ error: 'This browser’s push subscription is invalid or unsupported.' });
+  const id = registerTaskPush(req.project.id, req.user.id, req.body);
+  logAudit('edit', 'task_push_device', id, 'Task reminders enabled', { account_id: req.user.id }, req.project.id);
+  res.json({ ok: true });
+});
+
+router.delete('/reminders', requirePermission('leads.view', 'deals.view'), (req, res) => {
+  const endpoint = req.body?.endpoint;
+  if (typeof endpoint !== 'string' || endpoint.length > 2048) return res.status(400).json({ error: 'Browser subscription required.' });
+  const removed = getDB().prepare('DELETE FROM task_push_devices WHERE project_id = ? AND account_id = ? AND endpoint = ? RETURNING id')
+    .get(req.project.id, req.user.id, endpoint);
+  if (removed) logAudit('delete', 'task_push_device', removed.id, 'Task reminders disabled', { account_id: req.user.id }, req.project.id);
+  res.json({ ok: true });
 });
 
 function readTask(req, res, existing = {}) {

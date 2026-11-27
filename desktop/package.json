@@ -1,7 +1,7 @@
 {
   "name": "pingo-meeting-notes",
   "productName": "Pingo Meeting Notes",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Live subtitles and notes for any meeting on your Windows PC, saved to Pingo. Speech is transcribed on your own computer.",
   "main": "main.js",
   "private": true,

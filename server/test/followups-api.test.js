@@ -72,6 +72,33 @@ test('sending needs a connected WhatsApp and a draft; nothing is sent here', asy
   assert.equal((await api.get(`/contacts/${leadId}`)).body.followups_sent, 2, 'a failed send is not counted');
 });
 
+test('scheduled follow-ups over HTTP: schedule, list, reschedule, auto-schedule dry run, cancel', async () => {
+  const id = (await api.post('/contacts', { name: 'Scheduled Co', phone: '966500004321', stage_id: stages[0].id, followup_message: 'Shall I send the demo?' })).body.id;
+  assert.equal((await api.post(`/followups/${id}/schedule`, {})).status, 400, 'needs a time');
+  assert.equal((await api.post(`/followups/${id}/schedule`, { send_at: '2001-01-01T10:00:00Z' })).status, 400, 'past');
+  const when = Date.now() + 2 * DAY;
+  const r = await api.post(`/followups/${id}/schedule`, { send_at: new Date(when).toISOString() });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.status, 'scheduled');
+  assert.equal(r.body.text, 'Shall I send the demo?');
+  const one = (await api.get(`/followups/${id}/schedule`)).body;
+  assert.equal(one.item.id, r.body.id);
+  assert.equal(one.timezone, 'Asia/Riyadh');
+  const re = (await api.post(`/followups/${id}/schedule`, { send_at: when + DAY, text: 'Edited' })).body;
+  assert.equal(re.id, r.body.id);
+  const list = (await api.get('/followups/scheduled?status=open')).body;
+  assert.equal(list.filter(x => x.lead_id === id).length, 1);
+  assert.equal(list.find(x => x.lead_id === id).lead_name, 'Scheduled Co');
+  const dry = (await api.post('/followups/scheduled/auto', { lead_ids: [id, 'not-mine'], dry_run: true, per_day: 5 })).body;
+  assert.equal(dry.scheduled.length, 1);
+  assert.equal((await api.post('/followups/scheduled/auto', { lead_ids: [] })).status, 400);
+  assert.equal((await api.del(`/followups/${id}/schedule`)).body.status, 'cancelled');
+  assert.equal((await api.del(`/followups/${id}/schedule`)).status, 404);
+  const tl = (await api.get(`/activities?entity_type=contact&entity_id=${id}`)).body;
+  assert.ok(JSON.stringify(tl).includes('Follow-up scheduled for'));
+  await api.del(`/contacts/${id}`);
+});
+
 test('templates: CRUD, fill-in for a contact, validation', async () => {
   assert.equal((await api.post('/followups/templates', { name: '', body: 'x' })).status, 400);
   assert.equal((await api.post('/followups/templates', { name: 'x', body: 'y', step: 0 })).status, 400);

@@ -1,18 +1,16 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { PencilSimple, PaperPlaneTilt, Check, Clock, XCircle, ArrowBendUpLeft, Plus, Trash, LinkSimple, UploadSimple, FilePdf, VideoCamera, Image as ImageIcon, File, CalendarBlank, ArrowSquareOut, DownloadSimple, Microphone } from '@phosphor-icons/react'
+import { PencilSimple, PaperPlaneTilt, Check, Clock, XCircle, ArrowBendUpLeft, Plus, Trash, LinkSimple, UploadSimple, FilePdf, VideoCamera, Image as ImageIcon, File, CalendarBlank, ArrowSquareOut, DownloadSimple, Microphone, CalendarPlus } from '@phosphor-icons/react'
 import {
   getFollowups, markFollowupSent, snoozeFollowup, markLost, applyStageSuggestion, getMeetings, getFollowupTemplates, createFollowupTemplate,
   updateFollowupTemplate, deleteFollowupTemplate, getAssets, createLinkAsset, uploadAsset, deleteAsset, assetFileUrl, getFunnelReport,
-  getTemplateReport, getReplyTimeReport,
+  getTemplateReport, getReplyTimeReport, MEETING_APP_URL, getScheduledFollowups, cancelScheduledFollowup, autoScheduleFollowups,
 } from '../api'
 import { can } from '../permissions'
 import { formatDate } from '../format'
 import RecordedMeetings from './RecordedMeetings'
-import { TempBadge, DraftEditor, SendReview, SendChooser, EmailModal, relDay, ago, btn, primaryBtn, input } from './FollowUpParts'
+import { TempBadge, DraftEditor, SendReview, SendChooser, EmailModal, ScheduleControl, SchedBadge, fmtTime, relDay, ago, btn, primaryBtn, input } from './FollowUpParts'
 
-export const MEETING_APP_URL = '/downloads/Pingo-Meeting-Notes-win32-x64.zip'
-
-const TABS = [['today', 'Today'], ['meetings', 'Meetings'], ['templates', 'Templates'], ['assets', 'Assets'], ['reports', 'Reports']]
+const TABS = [['today', 'Today'], ['scheduled', 'Scheduled'], ['meetings', 'Meetings'], ['templates', 'Templates'], ['assets', 'Assets'], ['reports', 'Reports']]
 const card = 'rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900'
 
 export default function FollowUps({ user, goView, showToast, onCountsChange, initialTab }) {
@@ -38,6 +36,7 @@ export default function FollowUps({ user, goView, showToast, onCountsChange, ini
         ))}
       </div>
       {tab === 'today' && <Queue user={user} goView={goView} showToast={showToast} onCountsChange={onCountsChange} />}
+      {tab === 'scheduled' && <Scheduled user={user} goView={goView} showToast={showToast} />}
       {tab === 'meetings' && (
         <div className="space-y-6">
           <div><h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-2">Upcoming</h2><Meetings goView={goView} showToast={showToast} /></div>
@@ -61,6 +60,9 @@ const REASON = {
 
 function Queue({ user, goView, showToast, onCountsChange }) {
   const [data, setData] = useState(null)
+  const [selected, setSelected] = useState(() => new Set())
+  const [auto, setAuto] = useState(false)
+  const canSchedule = can(user, 'campaigns.send')
   const load = useCallback(async () => {
     try { setData(await getFollowups()) } catch (e) { showToast(e.message, true); setData({ items: [], counts: {} }) }
   }, [showToast])
@@ -81,7 +83,18 @@ function Queue({ user, goView, showToast, onCountsChange }) {
       </div>
       {data.items.length === 0
         ? <div className={`${card} p-6 text-xs text-zinc-500 dark:text-zinc-400`}>Nothing due. Follow-up dates are set when you message someone, and from the contact page.</div>
-        : <ul className="space-y-3">{data.items.map(item => <QueueRow key={item.id} item={item} user={user} goView={goView} showToast={showToast} onChange={changed} />)}</ul>}
+        : <>
+          {canSchedule && (
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button onClick={() => setAuto(a => !a)} className={primaryBtn}><CalendarPlus size={13} /> {selected.size ? `Auto-schedule ${selected.size} selected` : 'Auto-schedule all'}</button>
+              {selected.size > 0 && <button onClick={() => setSelected(new Set())} className={btn}>Clear selection</button>}
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{data.items.filter(i => i.scheduled).length} of {data.items.length} already scheduled</span>
+            </div>
+          )}
+          {auto && <AutoSchedule ids={selected.size ? [...selected] : null} close={() => setAuto(false)} showToast={showToast} onDone={() => { setAuto(false); setSelected(new Set()); changed() }} />}
+          <ul className="space-y-3">{data.items.map(item => <QueueRow key={item.id} item={item} user={user} goView={goView} showToast={showToast} onChange={changed}
+            selected={selected.has(item.id)} onSelect={canSchedule ? (on) => setSelected(prev => { const n = new Set(prev); if (on) n.add(item.id); else n.delete(item.id); return n }) : null} />)}</ul>
+        </>}
     </>
   )
 }
@@ -96,7 +109,7 @@ function Bubble({ who, msg }) {
   )
 }
 
-function QueueRow({ item, user, goView, showToast, onChange }) {
+function QueueRow({ item, user, goView, showToast, onChange, selected, onSelect }) {
   const [editing, setEditing] = useState(false)
   const [reviewing, setReviewing] = useState(false)
   const [choosing, setChoosing] = useState(false)
@@ -114,6 +127,7 @@ function QueueRow({ item, user, goView, showToast, onChange }) {
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
+            {onSelect && <input type="checkbox" checked={!!selected} onChange={e => onSelect(e.target.checked)} aria-label="Select for scheduling" className="h-3.5 w-3.5 accent-emerald-500" />}
             <button onClick={() => goView(`contact/${item.id}`)} dir="auto" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:text-emerald-600 dark:hover:text-emerald-400 text-left break-words">{item.name}</button>
             <TempBadge temp={item.temperature} />
             {item.stage_name && <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{item.stage_name}</span>}
@@ -150,6 +164,8 @@ function QueueRow({ item, user, goView, showToast, onChange }) {
             : <p className="text-xs text-zinc-400">No draft yet.</p>}
       </div>
 
+      {!editing && <ScheduleControl contact={contact} scheduled={item.scheduled} canSchedule={can(user, 'campaigns.send')} showToast={showToast} onChange={() => onChange()} />}
+
       {!editing && (
         <div className="mt-3 flex flex-wrap gap-2">
           {canEdit && <button onClick={() => setEditing(true)} className={btn}><PencilSimple size={13} /> {contact.followup_message ? 'Edit draft' : 'Write draft'}</button>}
@@ -178,6 +194,98 @@ function QueueRow({ item, user, goView, showToast, onChange }) {
       {emailing && <EmailModal contact={contact} kind="followup" close={() => setEmailing(false)} showToast={showToast} onSent={() => onChange()} />}
       {reviewing && <SendReview contact={contact} close={() => setReviewing(false)} showToast={showToast} onSent={() => onChange()} />}
     </li>
+  )
+}
+
+// ── Auto-schedule ───────────────────────────────────────────────
+
+// Spread follow-ups (the selected ones, or everyone in the queue with a draft) over the coming days: preview first, then save.
+function AutoSchedule({ ids, close, showToast, onDone }) {
+  const [perDay, setPerDay] = useState(10)
+  const [plan, setPlan] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const body = (dry) => ({ ...(ids ? { lead_ids: ids } : { all: true }), per_day: perDay, dry_run: dry })
+  const preview = async () => { setBusy(true); try { setPlan(await autoScheduleFollowups(body(true))) } catch (e) { showToast(e.message, true) } setBusy(false) }
+  const save = async () => {
+    setBusy(true)
+    try { const r = await autoScheduleFollowups(body(false)); showToast(`Scheduled ${r.scheduled.length}${r.skipped.length ? `, ${r.skipped.length} left out` : ''}.`); onDone() } catch (e) { showToast(e.message, true) }
+    setBusy(false)
+  }
+  useEffect(() => { setPlan(null) }, [perDay])
+  return (
+    <div className={`${card} p-4 mb-3 space-y-3`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Auto-schedule {ids ? `${ids.length} selected` : 'all with a draft'}</span>
+        <label className="ml-auto flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">Per day
+          <input type="number" min={1} max={40} value={perDay} onChange={e => setPerDay(Math.min(40, Math.max(1, Number(e.target.value) || 1)))} className="w-16 h-8 px-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs" />
+        </label>
+      </div>
+      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Spread 25–45 min apart inside each contact's sending hours, not before the anti-ban rules allow another message to them. Contacts who already ignored too many messages, opted out or are Lost are left out.</p>
+      {plan && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            {Object.entries(plan.days).map(([d, n]) => (
+              <span key={d} className="text-[11px] px-2 h-6 inline-flex items-center rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 tabular-nums">{new Date(`${d}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: {n}</span>
+            ))}
+            {!plan.scheduled.length && <span className="text-xs text-zinc-500">Nothing to schedule.</span>}
+          </div>
+          {plan.skipped.length > 0 && (
+            <details className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <summary className="cursor-pointer">{plan.skipped.length} left out</summary>
+              <ul className="mt-1 space-y-0.5">{plan.skipped.map(s => <li key={s.id} dir="auto">{s.name}: {s.reason}</li>)}</ul>
+            </details>
+          )}
+        </div>
+      )}
+      <div className="flex justify-end gap-2">
+        <button onClick={close} className={btn}>Cancel</button>
+        <button onClick={preview} disabled={busy} className={btn}>Preview</button>
+        <button onClick={save} disabled={busy || !plan?.scheduled.length} className={primaryBtn}><CalendarPlus size={13} /> Schedule {plan ? plan.scheduled.length : ''}</button>
+      </div>
+    </div>
+  )
+}
+
+// ── Scheduled ───────────────────────────────────────────────────
+
+function Scheduled({ user, goView, showToast }) {
+  const [list, setList] = useState(null)
+  const [filter, setFilter] = useState('open')
+  const load = useCallback(() => getScheduledFollowups(filter === 'all' ? '' : filter).then(setList).catch(e => { showToast(e.message, true); setList([]) }), [filter, showToast])
+  useEffect(() => { load() }, [load])
+  const canSchedule = can(user, 'campaigns.send')
+  const cancel = async (r) => {
+    if (!window.confirm(`Cancel the follow-up to ${r.lead_name}?`)) return
+    try { await cancelScheduledFollowup(r.id); showToast('Cancelled.'); load() } catch (e) { showToast(e.message, true) }
+  }
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-1">
+        {[['open', 'Waiting'], ['sent', 'Sent'], ['skipped', 'Skipped'], ['failed', 'Failed'], ['cancelled', 'Cancelled'], ['all', 'All']].map(([k, l]) => (
+          <button key={k} onClick={() => setFilter(k)} className={`px-2.5 h-7 rounded-md text-xs ${filter === k ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium' : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>{l}</button>
+        ))}
+      </div>
+      {!list ? <p className="text-xs text-zinc-400">Loading…</p> : list.length === 0
+        ? <div className={`${card} p-6 text-xs text-zinc-500 dark:text-zinc-400`}>Nothing here. Schedule follow-ups from the Today tab or a contact page.</div>
+        : (
+          <ul className={`${card} divide-y divide-zinc-100 dark:divide-zinc-800`}>
+            {list.map(r => (
+              <li key={r.id} className="p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button onClick={() => goView(`contact/${r.lead_id}`)} dir="auto" className="text-sm font-medium text-zinc-900 dark:text-zinc-100 hover:text-emerald-600 text-left break-words">{r.lead_name}</button>
+                  <SchedBadge status={r.status} />
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                    {r.status === 'sent' && r.sent_at ? `sent ${fmtTime(r.sent_at)}` : `${fmtTime(r.send_at)} (${relDay(r.send_at)})`} · their time {fmtTime(r.status === 'sent' && r.sent_at ? r.sent_at : r.send_at, r.timezone)}
+                  </span>
+                  {canSchedule && r.status === 'scheduled' && <button onClick={() => cancel(r)} className="ml-auto text-[11px] underline text-zinc-500 hover:text-red-600">Cancel</button>}
+                </div>
+                {r.reason && <p dir="auto" className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{r.reason}</p>}
+                <p dir="auto" className="mt-1.5 text-xs text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words line-clamp-3">{r.text}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+    </div>
   )
 }
 

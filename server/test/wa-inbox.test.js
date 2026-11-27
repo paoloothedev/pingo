@@ -241,12 +241,14 @@ test('opted-out contacts, empty text, long text, offline and other workspaces ar
   db.prepare('UPDATE leads SET do_not_contact = 0 WHERE id = ?').run(leadId);
 });
 
-test('a failed send records nothing and reports why', async () => {
+test('a failed reply reports why without recording a message or adding health points', async () => {
   const id = chatOf().id;
   const count = messagesOf(id).length;
+  const healthEvents = G.healthStatus(pid).events.length;
   I._setTransport({ send: async () => { throw new Error('socket closed'); } });
   await assert.rejects(() => I.sendInChat({ projectId: pid, chatId: id, text: 'will fail' }), (e) => e.status === 502 && /socket closed/.test(e.message));
   assert.equal(messagesOf(id).length, count);
+  assert.equal(G.healthStatus(pid).events.length, healthEvents);
   I._setTransport({ send: async (p, jid, text) => { sentLog.push({ jid, text }); return { key: { id: `OUT${++waId}` } }; } });
 });
 
@@ -327,4 +329,151 @@ test('migration 017 copies broadcast texts into chats', async () => {
   const msgs = messagesOf(c.id);
   assert.deepEqual(msgs.map(m => [m.text, m.source, m.status]), [['old broadcast', 'broadcast', 3]]);
   assert.equal(c.lead_id, leadId);
+});
+
+test('a hidden chat skips new messages and stays hidden when its phone and LID merge', () => {
+  const phone = '966500000130';
+  const lid = '130@lid';
+  const send = (address) => I._onEvent(event(incoming('Private example'), address));
+  send({ phone: null, lid });
+  const privateChat = db.prepare('SELECT id FROM wa_inbox_chats WHERE lid = ? AND project_id = ?').get(lid, pid);
+  db.prepare('UPDATE wa_inbox_chats SET hidden = 1 WHERE id = ?').run(privateChat.id);
+  send({ phone });
+  send({ phone, lid });
+  send({ phone });
+  const chat = chatOf(phone);
+  assert.equal(chat.hidden, 1);
+  assert.equal(messagesOf(chat.id).length, 2);
+});
+
+test('automatic AI replies are opt-in, recorded as AI, and yield to a newer message or opt-out', async () => {
+  const { createProject } = await import('../db.js');
+  const { saveAiConfig } = await import('../lib/ai.js');
+  const { initAiFeatures } = await import('../lib/aiFeatures.js');
+  const { drain } = await import('../worker/index.js');
+  const projectId = createProject('Auto reply test').id;
+  const phone = '966507654321';
+  const inChat = text => I._onEvent(event(incoming(text, {
+    key: { id: `AUTO${++waId}`, fromMe: false, remoteJid: `${phone}@s.whatsapp.net` },
+    messageTimestamp: undefined,
+  }), { projectId, phone }));
+  const aiCount = () => db.prepare("SELECT COUNT(*) AS n FROM wa_inbox_messages WHERE project_id = ? AND source = 'ai'").get(projectId).n;
+  const due = () => db.prepare("UPDATE queue SET run_at = 0 WHERE project_id = ? AND type = 'ai.auto_reply'").run(projectId);
+  const realFetch = globalThis.fetch;
+  let generations = 0;
+  let beforeAnswer = () => {};
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, 'http://127.0.0.1:1999/chat/completions');
+    generations++;
+    beforeAnswer();
+    assert.match(JSON.stringify(JSON.parse(options.body).messages), /Short Egyptian Arabic/);
+    assert.match(JSON.stringify(JSON.parse(options.body).messages), /give the opening time/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ rule_number: 1, reply: 'Automated assistant: We open at 9.' }) } }] });
+  };
+  try {
+    initAiFeatures();
+    saveAiConfig(projectId, {
+      provider: 'openai', base_url: 'http://127.0.0.1:1999', model: 'test',
+      business: 'We open at 9 AM.', reply_rules: [{ when: 'they ask about hours', then: 'give the opening time' }], persona: 'Short Egyptian Arabic', features: { classify_replies: false },
+    });
+    inChat('Are you open today?');
+    due(); await drain();
+    assert.equal(generations, 0);
+    saveAiConfig(projectId, { features: { classify_replies: false, auto_reply: true } });
+    inChat('When do you open?');
+    due(); await drain();
+    assert.equal(generations, 1);
+    assert.equal(aiCount(), 1);
+
+    inChat('Are you still open?');
+    due(); await drain();
+    assert.equal(generations, 1, 'default mode sends only the first reply');
+    const chatId = db.prepare('SELECT id FROM wa_inbox_chats WHERE project_id = ?').get(projectId).id;
+    const enable = () => db.prepare("UPDATE wa_inbox_chats SET ai_reply_mode = 'enabled' WHERE id = ? AND project_id = ?").run(chatId, projectId);
+    enable();
+    inChat('Do I need an appointment?');
+    I._onEvent({ projectId, type: 'chat_read', phone });
+    due(); await drain();
+    assert.equal(generations, 1, 'a synchronized phone read takes over');
+    enable();
+    inChat('Stop messaging me');
+    due(); await drain();
+    assert.equal(generations, 1);
+
+    inChat('Are you open tomorrow?');
+    beforeAnswer = () => I.recordOutbound({ projectId, phone, waMsgId: 'AUTO_HUMAN', text: 'A teammate answered.', source: 'inbox' });
+    due(); await drain();
+    assert.equal(generations, 2);
+    assert.equal(aiCount(), 1);
+    enable();
+    I._onEvent(event(incoming('I answered on my phone', {
+      key: { id: 'PHONE_TAKEOVER', fromMe: true, remoteJid: `${phone}@s.whatsapp.net` },
+    }), { projectId, phone }));
+    assert.equal(db.prepare('SELECT ai_reply_mode FROM wa_inbox_chats WHERE id = ?').get(chatId).ai_reply_mode, 'paused');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('matched reply and handoff rules leave a contact timeline and handoff creates a task without sending', async () => {
+  const { createProject } = await import('../db.js');
+  const { saveAiConfig } = await import('../lib/ai.js');
+  const { initAiFeatures } = await import('../lib/aiFeatures.js');
+  const { drain } = await import('../worker/index.js');
+  const projectId = createProject('Reply rule handoff test').id;
+  const stageId = db.prepare('SELECT id FROM stages WHERE project_id = ? LIMIT 1').get(projectId).id;
+  const phone = '966507650321';
+  const otherPhone = '966507650322';
+  const contactId = 'lead_handoff_test';
+  const sentCount = sentLog.length;
+  db.prepare('INSERT INTO leads (id, name, phone, phone_valid, stage_id, created_at, project_id) VALUES (?, ?, ?, 1, ?, ?, ?)')
+    .run(contactId, 'Handoff contact', phone, stageId, Date.now(), projectId);
+  saveAiConfig(projectId, {
+    provider: 'openai', base_url: 'http://127.0.0.1:1999', model: 'test', business: 'We open at 9.',
+    features: { classify_replies: false, auto_reply: true },
+    reply_rules: [{ when: 'they ask about opening hours', then: 'give the opening time' },
+      { when: 'they need a new quote', action: 'handoff', then: 'Ask sales to confirm the quote' }],
+  });
+  const realFetch = globalThis.fetch;
+  let decision;
+  globalThis.fetch = async (_url, { body }) => {
+    assert.match(JSON.parse(body).messages[0].content, /hand off to a teammate/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify(decision) } }] });
+  };
+  const send = async (address, text) => {
+    I._onEvent(event(incoming(text, {
+      key: { id: `RULE${++waId}`, fromMe: false, remoteJid: `${address}@s.whatsapp.net` },
+      messageTimestamp: undefined,
+    }), { projectId, phone: address }));
+    db.prepare("UPDATE queue SET run_at = 0 WHERE project_id = ? AND type = 'ai.auto_reply'").run(projectId);
+    await drain();
+  };
+  try {
+    initAiFeatures();
+    decision = { rule_number: 1, reply: 'Automated assistant: We open at 9.' };
+    await send(phone, 'When do you open?');
+    assert.equal(sentLog.length, sentCount + 1);
+    const first = db.prepare('SELECT body FROM activities WHERE project_id = ? AND entity_id = ?').get(projectId, contactId);
+    assert.match(first.body, /rule 1 .*Automated reply sent/);
+
+    decision = { rule_number: 20, reply: 'Invalid rule' };
+    await send(otherPhone, 'Could you help?');
+    assert.equal(sentLog.length, sentCount + 1, 'a non-configured rule cannot send');
+
+    db.prepare("UPDATE wa_inbox_chats SET ai_reply_mode = 'enabled' WHERE project_id = ? AND phone = ?").run(projectId, phone);
+    decision = { rule_number: 2, reply: 'A model-proposed reply despite the handoff rule.' };
+    await send(phone, 'Can you send me a new quote?');
+    assert.equal(sentLog.length, sentCount + 1, 'the stored handoff action takes precedence over model text');
+    assert.equal(db.prepare('SELECT ai_reply_mode FROM wa_inbox_chats WHERE project_id = ? AND phone = ?').get(projectId, phone).ai_reply_mode, 'paused');
+    const [task] = db.prepare('SELECT * FROM tasks WHERE project_id = ? AND entity_id = ?').all(projectId, contactId);
+    assert.match(task.notes, /Ask sales to confirm the quote/);
+    const timeline = db.prepare('SELECT body, meta FROM activities WHERE project_id = ? AND entity_id = ? ORDER BY rowid DESC')
+      .get(projectId, contactId);
+    assert.match(timeline.body, /rule 2 .*AI paused/);
+    assert.equal(JSON.parse(timeline.meta).task_id, task.id);
+    await send(phone, 'Could you confirm my quote?');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM tasks WHERE project_id = ? AND entity_id = ?').get(projectId, contactId).count, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

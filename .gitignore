@@ -25,3 +25,9 @@ server/assets/
 desktop/stage/
 desktop/dist/
 server/downloads/
+
+.chatgpt/
+
+server/meeting_audio/
+
+.pingo-push-keys.json

@@ -115,7 +115,7 @@ function parseCustom(l) {
 router.get('/', requirePermission('leads.view'), (req, res) => {
   const db = getDB();
   const projectId = req.project.id;
-  const { search, stage, ready, waStatus, minScore, phoneStatus, campaignUse, hasSocial, status, tag, tagNot, tagMode, sortBy, sortOrder, lifecycle, owner, source, company, hasMessage, category } = req.query;
+  const { search, stage, ready, waStatus, minScore, phoneStatus, campaignUse, hasSocial, status, tag, tagNot, tagMode, sortBy, sortOrder, lifecycle, owner, source, company, hasMessage, category, qualification } = req.query;
 
   let sql = SCORED_LEADS_SQL;
   const params = [projectId];
@@ -164,6 +164,11 @@ router.get('/', requirePermission('leads.view'), (req, res) => {
 
   if (phoneStatus === 'valid') { sql += ' AND phone_valid = 1'; }
   else if (phoneStatus === 'invalid') { sql += ' AND phone_valid = 0'; }
+
+  if (qualification === 'phone' || qualification === 'phone_no_website') sql += " AND TRIM(COALESCE(phone, '')) != ''";
+  if (qualification === 'no_phone') sql += " AND TRIM(COALESCE(phone, '')) = ''";
+  if (qualification === 'website') sql += " AND TRIM(COALESCE(link, '')) != ''";
+  if (qualification === 'no_website' || qualification === 'phone_no_website') sql += " AND TRIM(COALESCE(link, '')) = ''";
 
   if (campaignUse === 'used') {
     sql += ' AND id IN (SELECT lead_id FROM campaign_leads)';

@@ -15,3 +15,7 @@ Build (any OS): `npm install --ignore-scripts && npm run package:win` → `dist/
 Copy it to `server/downloads/` so Pingo offers it under Follow-ups → Meetings.
 Tests: `npm test` (segmenter, junk filter, Pingo client, model store) and
 `node test/transcribe-check.mjs file.wav [auto|base|small] [english|arabic]` (headless Chromium, after `npm run build`).
+
+Choose the spoken language on the New meeting screen. Use Arabic for primarily Arabic meetings and Automatic when the spoken language varies. Transcription stays in the original language. Open the completed meeting in Pingo to review its transcript and notes. If the connection drops during the final upload, keep the app open and choose **Retry saving**.
+
+During recording, each active input shows a level meter. Choose **Microphone only** for in-person meetings, or **PC audio and microphone** for an online call. If the graphics card can load the model but cannot transcribe, Pingo retries on the processor.

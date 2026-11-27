@@ -1,6 +1,8 @@
 // Recorded meetings: created and fed by the Meeting Notes desktop app (personal access token), read and summarised in the UI
 // and over MCP. All scoped to req.project.
 import { Router } from 'express';
+import multer from 'multer';
+import { audioType, audioPath, saveMeetingAudio, removeMeetingAudio } from '../lib/meetingAudio.js';
 import { wrap } from '../lib/async.js';
 import { requirePermission } from './auth.js';
 import { getDB, logAudit } from '../db.js';
@@ -12,6 +14,7 @@ import {
 
 const router = Router();
 const contactRouter = Router();
+const audioUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024, files: 1, fields: 0 } }).single('file');
 
 function meeting(req, res) {
   const m = getMeeting(req.project.id, req.params.id);
@@ -22,7 +25,7 @@ const withNames = (rows, projectId) => {
   const db = getDB();
   const lead = db.prepare('SELECT name FROM leads WHERE id = ? AND project_id = ?');
   const count = db.prepare('SELECT COUNT(*) AS n, MAX(at) AS last FROM meeting_segments WHERE meeting_id = ?');
-  return rows.map(r => ({ ...shape(r), contact_name: r.lead_id ? lead.get(r.lead_id, projectId)?.name || null : null, segment_count: count.get(r.id).n }));
+  return rows.map(({ audio_key: audioKey, ...r }) => ({ ...shape(r), contact_name: r.lead_id ? lead.get(r.lead_id, projectId)?.name || null : null, segment_count: count.get(r.id).n }));
 };
 const links = (req, b) => {
   if (b.lead_id && !isOwned('leads', req.project.id, b.lead_id)) return 'Contact not found';
@@ -48,11 +51,73 @@ router.post('/', requirePermission('leads.edit'), (req, res) => {
   const b = req.body || {};
   const bad = links(req, b);
   if (bad) return res.status(404).json({ error: bad });
+  if (b.external === true) {
+    const title = typeof b.title === 'string' ? b.title.trim() : '';
+    const startedAt = Number(b.started_at);
+    const notes = typeof b.notes === 'string' ? b.notes.trim() : '';
+    const transcript = typeof b.transcript === 'string' ? b.transcript.trim() : '';
+    const url = typeof b.url === 'string' ? b.url.trim() : '';
+    if (!title || title.length > 300 || !Number.isFinite(startedAt) || startedAt <= 0 || startedAt > Date.now() + 60_000 ||
+        notes.length > 5000 || transcript.length > 24000) {
+      return res.status(400).json({ error: 'Enter a title and a past meeting date. Notes can have 5,000 characters and transcript 24,000.' });
+    }
+    if (url) {
+      try {
+        if (!['http:', 'https:'].includes(new URL(url).protocol) || url.length > 1000) throw new Error();
+      } catch { return res.status(400).json({ error: 'Enter a valid HTTP or HTTPS meeting link.' }); }
+    }
+    const projectId = req.project.id;
+    const db = getDB();
+    const m = db.transaction(() => {
+      const meeting = createMeeting(projectId, {
+        title, url, platform: 'external', startedAt, leadId: b.lead_id || null, dealId: b.deal_id || null, accountId: req.user.id,
+      });
+      db.prepare("UPDATE meetings SET status = 'ended', ended_at = started_at WHERE id = ? AND project_id = ?").run(meeting.id, projectId);
+      if (transcript) {
+        addSegments(projectId, meeting.id, transcript.match(/[\s\S]{1,3800}/gu).map((text, i) => ({
+          at: startedAt + i, speaker: 'Transcript', text, source: 'manual',
+        })));
+      }
+      if (notes) saveNotes(projectId, meeting.id, {
+        summary: notes, key_points: [], decisions: [], prices_or_offers: [], action_items: [],
+        next_step: '', followup_message: '', temperature: null,
+      }, { apply: false });
+      logAudit('create', 'meeting', meeting.id, meeting.title, { external: true, lead: meeting.lead_id }, projectId);
+      return getMeeting(projectId, meeting.id);
+    })();
+    return res.status(201).json(withNames([m], projectId)[0]);
+  }
   const started = Number(b.started_at);
   const now = Number.isFinite(started) && started > Date.now() - 30 * 24 * 3600 * 1000 && started <= Date.now() + 60000 ? Math.round(started) : Date.now();
   const m = createMeeting(req.project.id, { title: b.title, url: b.url, platform: b.platform, leadId: b.lead_id || null, dealId: b.deal_id || null, accountId: req.user.id, now });
   logAudit('create', 'meeting', m.id, m.title || m.url, { lead: m.lead_id }, req.project.id);
   res.status(201).json(withNames([m], req.project.id)[0]);
+});
+
+router.post('/:id/audio', requirePermission('leads.edit'), (req, res, next) => {
+  const m = meeting(req, res);
+  if (!m) return;
+  audioUpload(req, res, err => {
+    if (err) return res.status(400).json({ error: 'Upload a single audio file of up to 50 MB.' });
+    if (!req.file) return res.status(400).json({ error: 'Select an audio file.' });
+    const mime = audioType(req.file.buffer);
+    if (!mime) return res.status(400).json({ error: 'Choose an MP3, M4A, WAV, WebM, Ogg or FLAC recording.' });
+    try {
+      const current = meeting(req, res);
+      if (!current) return;
+      saveMeetingAudio(req.project.id, current, req.file, mime);
+      logAudit('edit', 'meeting', m.id, m.title, { audio_attached: true, size: req.file.size }, req.project.id);
+      res.json({ ok: true });
+    } catch (error) { next(error); }
+  });
+});
+
+router.get('/:id/audio', requirePermission('leads.view'), (req, res) => {
+  const m = meeting(req, res);
+  if (!m) return;
+  if (!m.audio_key) return res.status(404).json({ error: 'Audio recording not found' });
+  res.set({ 'Content-Type': m.audio_type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' });
+  res.sendFile(audioPath(req.project.id, m.audio_key));
 });
 
 router.get('/:id', requirePermission('leads.view'), (req, res) => {
@@ -139,6 +204,7 @@ router.delete('/:id', requirePermission('leads.edit'), (req, res) => {
   const db = getDB();
   db.prepare('DELETE FROM meeting_segments WHERE meeting_id = ? AND project_id = ?').run(m.id, req.project.id);
   db.prepare('DELETE FROM meetings WHERE id = ? AND project_id = ?').run(m.id, req.project.id);
+  removeMeetingAudio(req.project.id, m.audio_key);
   logAudit('delete', 'meeting', m.id, m.title || m.url, {}, req.project.id);
   res.json({ ok: true });
 });

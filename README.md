@@ -1,10 +1,18 @@
 # Pingo
 
+<img src="client/public/brand/pingo-192.png" width="72" height="72" alt="Pingo logo" />
+
 **Open-source outreach CRM with built-in AI.** Find businesses on Google Maps, see which ones are worth contacting, write each
 one a personal message, send over WhatsApp with anti-ban protection, and let the AI sort the replies into "interested",
 "question", "not now"… with a follow-up task for each. Self-hosted, one process, SQLite.
 
 ![Dashboard](docs/screenshots/dashboard.png)
+
+## Install Pingo on your phone or desktop
+
+Open your Pingo server over HTTPS. In Chrome or Edge, choose **Install Pingo** when offered in the app or browser menu. On iPhone and iPad, open Pingo in Safari and tap **Share → Add to Home Screen**. The home-screen icon opens Pingo in its own window.
+
+Pingo needs a connection to your server for CRM data. If the connection drops, a public offline screen explains how to reconnect. See the [brand identity guide](BRAND.md) for logo files, colors, and typography.
 
 ## Features
 
@@ -18,13 +26,13 @@ one a personal message, send over WhatsApp with anti-ban protection, and let the
 - **Anti-ban engine:** conservative by default: at most 15 first messages a day and 3 an hour, 4–12 minutes apart, 10:00–19:00
   in the recipient's timezone (no Fridays for Saudi numbers), a slow warm-up (3 a day, +2 every 3 days), every number checked
   on WhatsApp before a first message, and content checks that refuse look-alike messages (same opening or closing, repeated
-  texts) and rotate the opt-out line. Outreach pauses for 48 h by itself when first messages stop being delivered (under 75 %),
-  almost nobody replies, two sends fail in a row or someone complains; if WhatsApp logs the number out or restricts it,
+  texts) and rotate the opt-out line. Outreach can pause for 48 h when delivery drops below 75% across a fresh sample
+  of at least 20 first messages, two broadcast sends fail in a row, or someone complains. Low reply rates are informational. If WhatsApp logs the number out or restricts it,
   everything except replies to people who wrote in the last 24 h stops, followed by a week at 5 new chats a day.
 - **WhatsApp inbox:** read and answer chats with your team. Every 1:1 message in and out is saved. Assign chats and mark them done.
-- **Built-in AI (optional, your own key):** labels every reply and creates the follow-up task, suggests replies (you send them),
-  writes a personal first message per contact, scores how well each business fits what you sell, and writes a daily brief.
-  Works with Anthropic or any OpenAI-compatible API (OpenAI, OpenRouter, Groq, a local Ollama). It never sends a message by itself.
+- **Built-in AI:** detects available models, chats with you using workspace instructions, drafts WhatsApp replies,
+  labels inbound messages, scores contact fit, and summarizes your day. Optional WhatsApp auto-replies can answer new
+  messages using your saved business information.
 - **AI assistants over MCP:** connect any MCP client (desktop chat apps, coding agents, automation tools) with a full or read-only
   token. It works with your permissions and asks before sending anything.
 - **CRM basics:** contacts, companies and deals with Kanban pipelines, tasks and a timeline of notes, calls and meetings, tags,
@@ -101,6 +109,26 @@ npm start
 4. **Settings → AI** (optional): add your API key and describe your business, then use "AI: write messages" on the selection.
 5. **Campaigns:** send a broadcast or start a follow-up sequence. Review the list, check the estimate, send.
 6. **Inbox and Tasks:** replies arrive labelled, with a follow-up task for the interesting ones.
+
+## Task reminders
+
+In **Tasks**, set a due date and time and choose **Enable notifications** on each device and workspace that should receive reminders. Pingo sends a reminder when an assigned task becomes due, including while the app is closed on supported devices. On iPhone and iPad, add the app to the Home Screen before enabling reminders. On other devices, use the HTTPS address in a browser that supports Web Push.
+
+## Built-in AI
+
+Open **Settings → AI** to connect a provider, set assistant instructions, and open **Assistant chat**. Available models
+appear when the connection can list them. You can enter a model manually for compatible providers with no model catalog.
+
+To use an eligible ChatGPT plan, open your local installation at `http://127.0.0.1:<port>`, sign into Pingo, choose
+**ChatGPT plan**, and select **Continue with ChatGPT**. Approve plan usage with OpenAI to make ChatGPT the workspace’s
+AI provider. Manage usage or revoke access in [ChatGPT settings](https://chatgpt.com/settings/usage).
+The connection uses the [official open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source).
+The server keeps authorization credentials in a protected `.chatgpt` directory beside the database. For a self-hosted
+VM, you can use an SSH local port forward to your Pingo server. Keep the `127.0.0.1` address in the browser for sign-in.
+
+To enable automatic WhatsApp replies, first add your business hours, services, and other answers in **Your business**.
+Set the assistant tone or language in **Assistant instructions**, then enable **Automatically answer new WhatsApp messages**
+and save. The inbox labels these messages as AI auto-replies. The workspace can also keep using the inbox’s draft button.
 
 ## Connect an AI assistant (MCP)
 

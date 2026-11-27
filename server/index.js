@@ -7,6 +7,8 @@ import { exportProject, restoreProject } from './lib/backup.js';
 import leadsRouter from './routes/leads.js';
 import stagesRouter from './routes/stages.js';
 import campaignsRouter from './routes/campaigns.js';
+import campaignPrepRouter from './routes/campaignPrep.js';
+import { initCampaignPrep } from './lib/campaignPrep.js';
 import tagsRouter from './routes/tags.js';
 import templatesRouter from './routes/templates.js';
 import jobsRouter, { resumeAllProjectJobs } from './routes/jobs.js';
@@ -24,7 +26,7 @@ import apiTokensRouter from './routes/apiTokens.js';
 import mcpRouter from './mcp.js';
 import activitiesRouter from './routes/activities.js';
 import tasksRouter from './routes/tasks.js';
-import aiRouter from './routes/ai.js';
+import aiRouter, { chatGptCallback } from './routes/ai.js';
 import sequencesRouter from './routes/sequences.js';
 import followupsRouter from './routes/followups.js';
 import assetsRouter from './routes/assets.js';
@@ -42,7 +44,9 @@ import { initWaInbox, onInboxChange } from './lib/waInbox.js';
 import { initWaGuard, setAutoConnect, autoConnectProjects } from './lib/waGuard.js';
 import { resolveProject, canAccessProject } from './middleware/project.js';
 import { adoptLegacyJobs, resumePendingJobs } from './gmaps/jobs.js';
+import { startTaskReminders, stopTaskReminders } from './lib/taskPush.js';
 import { startWorker, stopWorker } from './worker/index.js';
+import { startScheduledFollowups } from './lib/scheduledFollowups.js';
 import { initClient, getStatus, onStatusChange, destroyClient, destroyAllClients, logoutClient, migrateLegacyAuth, hasSession } from './whatsapp.js';
 
 import os from 'os';
@@ -54,6 +58,7 @@ process.on('unhandledRejection', (err) => {
 const shutdown = async () => {
   console.log('Shutting down, cleaning up WhatsApp...');
   stopWorker();
+  stopTaskReminders();
   try { await destroyAllClients(); } catch {}
   process.exit(0);
 };
@@ -63,6 +68,7 @@ process.on('SIGINT', shutdown);
 initWaGuard();
 initWaInbox();
 initAiFeatures();
+initCampaignPrep();
 initFollowups();
 
 const app = express();
@@ -105,6 +111,7 @@ app.use('/mcp', mcpRouter);
 
 // ── Global auth for everything else ─────────────────────────────
 app.use('/api', authMiddleware);
+app.get('/api/chatgpt/callback', chatGptCallback);
 
 // ── Project-scoped routers ──────────────────────────────────────
 app.use('/api/leads', resolveProject, leadsRouter);
@@ -119,6 +126,7 @@ app.use('/api/search', resolveProject, searchRouter);
 app.use('/api/views', resolveProject, viewsRouter);
 app.use('/api/stages', resolveProject, stagesRouter);
 app.use('/api/campaigns', resolveProject, campaignsRouter);
+app.use('/api/campaign-prep', resolveProject, campaignPrepRouter);
 app.use('/api/tags', resolveProject, tagsRouter);
 app.use('/api/templates', resolveProject, templatesRouter);
 app.use('/api/jobs', resolveProject, jobsRouter);
@@ -475,7 +483,7 @@ server.listen(PORT, HOST, () => {
   }, 3000);
 
   // Background job queue (reminders, email, sequences…). WORKER=off disables it, e.g. for a second instance.
-  if (process.env.WORKER !== 'off') { startWorker(); startSequences(); }
+  if (process.env.WORKER !== 'off') { startWorker(); startSequences(); startTaskReminders(); startScheduledFollowups(); }
 
   // WhatsApp clients are now lazy-initialized per project (no global boot init)
   console.log('  WhatsApp: clients initialize per-project on demand.\n');

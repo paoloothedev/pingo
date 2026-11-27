@@ -16,6 +16,8 @@ import { writeFollowup } from '../lib/aiFeatures.js';
 import { AiError } from '../lib/ai.js';
 import { sendEmail, EmailError, publicEmailConfig } from '../lib/email.js';
 import { normalizePhone, isValidPhone } from './leads.js';
+import { ownedIds } from '../lib/scope.js';
+import { listScheduled, scheduleFollowup, cancelScheduled, autoSchedule, getOpen, contactTimezone } from '../lib/scheduledFollowups.js';
 
 const router = Router();
 const nid = (p) => `${p}_${crypto.randomBytes(8).toString('hex')}`;
@@ -84,6 +86,63 @@ router.delete('/templates/:tid', requirePermission('leads.edit'), (req, res) => 
   if (!r.changes) return res.status(404).json({ error: 'Template not found' });
   db.prepare('UPDATE leads SET followup_template_id = NULL WHERE project_id = ? AND followup_template_id = ?').run(req.project.id, req.params.tid);
   res.json({ ok: true });
+});
+
+// ── Scheduled follow-ups ────────────────────────────────────────
+// They go out on their own at the chosen time, through the same anti-ban rules as the Send button.
+
+const parseTime = (v) => (v === undefined || v === null || v === '' ? NaN : typeof v === 'number' ? v : (Date.parse(v) || Number(v)));
+
+router.get('/scheduled', requirePermission('leads.view'), (req, res) => {
+  const status = ['open', 'scheduled', 'sent', 'skipped', 'cancelled', 'failed'].includes(req.query.status) ? req.query.status : null;
+  res.json(listScheduled(req.project.id, { status, limit: parseInt(req.query.limit) || 500 }));
+});
+
+// Spread many follow-ups over the coming days. lead_ids, or all: true = everyone in today's queue with a draft.
+router.post('/scheduled/auto', requirePermission('campaigns.send'), (req, res) => {
+  const pid = req.project.id;
+  const b = req.body || {};
+  let ids = Array.isArray(b.lead_ids) ? ownedIds('leads', pid, b.lead_ids.map(String)) : [];
+  if (b.all) ids = queue(pid, { limit: 500 }).items.filter(i => String(i.followup_message || '').trim()).map(i => i.id);
+  if (!ids.length) return res.status(400).json({ error: 'Pick the contacts to schedule' });
+  const start = parseTime(b.start);
+  const out = autoSchedule(pid, ids, {
+    perDay: b.per_day, gapMin: b.gap_min, gapMax: b.gap_max, start: Number.isFinite(start) ? start : Date.now(),
+    accountId: req.user.id, dryRun: !!b.dry_run,
+  });
+  if (!b.dry_run) logAudit('followup_auto_schedule', 'settings', null, 'scheduled follow-ups', { scheduled: out.scheduled.length, skipped: out.skipped.length }, pid);
+  res.json(out);
+});
+
+router.delete('/scheduled/:sid', requirePermission('campaigns.send'), (req, res) => {
+  const r = cancelScheduled(req.project.id, req.params.sid);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  res.json(r.item);
+});
+
+router.get('/:id/schedule', requirePermission('leads.view'), (req, res) => {
+  const l = lead(req, res);
+  if (!l) return;
+  res.json({ item: getOpen(req.project.id, l.id) || null, timezone: contactTimezone(req.project.id, l) });
+});
+
+router.post('/:id/schedule', requirePermission('campaigns.send'), (req, res) => {
+  const l = lead(req, res);
+  if (!l) return;
+  const r = scheduleFollowup(req.project.id, l.id, { sendAt: parseTime(req.body?.send_at), text: req.body?.text, accountId: req.user.id });
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  addActivity(req.project.id, { entityType: 'contact', entityId: l.id, type: 'system', accountId: req.user.id, body: `Follow-up scheduled for ${new Date(r.item.send_at).toISOString().slice(0, 16).replace('T', ' ')} UTC` });
+  res.status(201).json(r.item);
+});
+
+router.delete('/:id/schedule', requirePermission('campaigns.send'), (req, res) => {
+  const l = lead(req, res);
+  if (!l) return;
+  const open = getOpen(req.project.id, l.id);
+  if (!open) return res.status(404).json({ error: 'Nothing scheduled' });
+  const r = cancelScheduled(req.project.id, open.id);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  res.json(r.item);
 });
 
 // ── One contact ─────────────────────────────────────────────────

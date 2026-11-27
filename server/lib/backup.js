@@ -8,6 +8,7 @@ import { KEY_RE, ENTITIES, TYPES } from './customFields.js';
 
 export const BACKUP_VERSION = 2;
 
+// Push devices and delivery receipts stay on this install. Restored projects require fresh device enrollment.
 export function exportProject(db, pid) {
   const all = (sql) => db.prepare(sql).all(pid);
   return {
@@ -20,6 +21,8 @@ export function exportProject(db, pid) {
     stage_history: all('SELECT sh.* FROM stage_history sh INNER JOIN leads l ON l.id = sh.lead_id WHERE l.project_id = ?'),
     lead_tags: all('SELECT lt.* FROM lead_tags lt INNER JOIN leads l ON l.id = lt.lead_id WHERE l.project_id = ?'),
     campaigns: all('SELECT * FROM campaigns WHERE project_id = ?'),
+    campaign_runs: all('SELECT * FROM campaign_runs WHERE project_id = ?'),
+    campaign_run_leads: all('SELECT * FROM campaign_run_leads WHERE project_id = ?'),
     campaign_leads: all('SELECT cl.* FROM campaign_leads cl INNER JOIN campaigns c ON c.id = cl.campaign_id WHERE c.project_id = ?'),
     pipelines: all('SELECT * FROM pipelines WHERE project_id = ? ORDER BY sort_order'),
     pipeline_stages: all('SELECT * FROM pipeline_stages WHERE project_id = ? ORDER BY sort_order'),
@@ -37,6 +40,8 @@ export function exportProject(db, pid) {
     followup_templates: all('SELECT * FROM followup_templates WHERE project_id = ? ORDER BY created_at'),
     assets: all('SELECT * FROM assets WHERE project_id = ? ORDER BY created_at'),
     asset_sends: all('SELECT * FROM asset_sends WHERE project_id = ? ORDER BY sent_at'),
+    // Scheduled follow-ups: kept as history; on restore open ones come back cancelled so nothing sends by surprise
+    scheduled_followups: all('SELECT * FROM scheduled_followups WHERE project_id = ? ORDER BY created_at'),
   };
 }
 
@@ -72,6 +77,7 @@ export function restoreProject(db, pid, data) {
     'DELETE FROM campaign_leads WHERE campaign_id IN (SELECT id FROM campaigns WHERE project_id = ?)',
     'DELETE FROM leads WHERE project_id = ?',
     'DELETE FROM companies WHERE project_id = ?',
+    'DELETE FROM campaign_runs WHERE project_id = ?',
     'DELETE FROM campaigns WHERE project_id = ?',
     'DELETE FROM stages WHERE project_id = ?',
     'DELETE FROM tags WHERE project_id = ?',
@@ -81,10 +87,11 @@ export function restoreProject(db, pid, data) {
   if (Array.isArray(data.message_templates)) wipe.push('DELETE FROM message_templates WHERE project_id = ?');
   if (Array.isArray(data.wa_inbox_chats)) wipe.push('DELETE FROM wa_inbox_messages WHERE project_id = ?', 'DELETE FROM wa_inbox_chats WHERE project_id = ?');
   if (Array.isArray(data.activities)) wipe.push('DELETE FROM activities WHERE project_id = ?');
-  if (Array.isArray(data.tasks)) wipe.push('DELETE FROM tasks WHERE project_id = ?');
+  if (Array.isArray(data.tasks)) wipe.push('DELETE FROM task_push_devices WHERE project_id = ?', 'DELETE FROM tasks WHERE project_id = ?');
   if (Array.isArray(data.sequences)) wipe.push('DELETE FROM sequence_enrollments WHERE project_id = ?', 'DELETE FROM sequences WHERE project_id = ?');
   if (Array.isArray(data.followup_templates)) wipe.push('DELETE FROM followup_templates WHERE project_id = ?');
   if (Array.isArray(data.asset_sends)) wipe.push('DELETE FROM asset_sends WHERE project_id = ?', 'DELETE FROM followup_log WHERE project_id = ?');
+  if (Array.isArray(data.scheduled_followups)) wipe.push('DELETE FROM scheduled_followups WHERE project_id = ?');
   for (const sql of wipe) db.prepare(sql).run(pid);
 
   const ins = (sql) => db.prepare(sql);
@@ -145,6 +152,30 @@ export function restoreProject(db, pid, data) {
   for (const c of data.campaigns || []) {
     const id = nid('camp'); map.camp.set(c.id, id);
     insCamp.run(id, str(c.name, 200) || 'Campaign', c.created_at || now, pid);
+  }
+  const runMap = new Map();
+  const saveRun = ins(`INSERT INTO campaign_runs (id, project_id, campaign_id, created_by, goal, business_type, area, lead_limit,
+    status, error, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const run of Array.isArray(data.campaign_runs) ? data.campaign_runs : []) {
+    const campaignId = map.camp.get(run.campaign_id);
+    if (!campaignId) continue;
+    const id = nid('prep');
+    const complete = run.status === 'ready';
+    runMap.set(run.id, id);
+    saveRun.run(id, pid, campaignId, owner(run.created_by), str(run.goal, 1000), str(run.business_type, 90), str(run.area, 120),
+      Math.max(1, Math.min(20, Math.round(Number(run.lead_limit) || 10))), complete ? 'ready' : 'failed',
+      complete ? str(run.error, 400) || null : 'Preparation was stopped when this backup was restored.', run.created_at || now, now);
+  }
+  const saveReview = ins(`INSERT OR IGNORE INTO campaign_run_leads (id, project_id, run_id, lead_id, position, reason, audit_json, screenshot,
+    draft, draft_error, decision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const row of Array.isArray(data.campaign_run_leads) ? data.campaign_run_leads : []) {
+    const leadId = map.lead.get(row.lead_id), runId = runMap.get(row.run_id);
+    if (!leadId || !runId) continue;
+    const screenshot = typeof row.screenshot === 'string' && row.screenshot.length <= 245_760 && /^[a-z0-9+/=]+$/i.test(row.screenshot) &&
+      Buffer.from(row.screenshot, 'base64').subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? row.screenshot : null;
+    saveReview.run(nid('prep_lead'), pid, runId, leadId, Math.max(0, Math.min(20, Number(row.position) || 0)), str(row.reason, 500),
+      row.audit_json ? json(row.audit_json) : null, screenshot, str(row.draft, 1000), str(row.draft_error, 400) || null,
+      ['approved', 'skipped'].includes(row.decision) ? row.decision : 'pending');
   }
   const insCL = ins('INSERT OR IGNORE INTO campaign_leads (lead_id, campaign_id) VALUES (?, ?)');
   for (const cl of data.campaign_leads || []) {
@@ -208,13 +239,13 @@ export function restoreProject(db, pid, data) {
   // Message history (media files aren't in the backup; those messages restore with their captions only)
   if (Array.isArray(data.wa_inbox_chats)) {
     const chatIds = new Map();
-    const insChat = ins(`INSERT OR IGNORE INTO wa_inbox_chats (id, project_id, phone, lid, jid, name, lead_id, assigned_to, status, unread, last_message_at, last_text, last_direction, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insChat = ins(`INSERT OR IGNORE INTO wa_inbox_chats (id, project_id, phone, lid, jid, name, lead_id, assigned_to, status, unread, last_message_at, last_text, last_direction, created_at, hidden, ai_reply_mode)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const c of data.wa_inbox_chats) {
       const id = nid('chat'); chatIds.set(c.id, id);
       insChat.run(id, pid, c.phone ? str(c.phone, 30) : null, c.lid ? str(c.lid, 60) : null, c.jid ? str(c.jid, 100) : null, c.name ? str(c.name, 200) : null,
         map.lead.get(c.lead_id) || null, owner(c.assigned_to), c.status === 'done' ? 'done' : 'open', Number(c.unread) || 0,
-        c.last_message_at || null, str(c.last_text, 200), c.last_direction === 'in' ? 'in' : 'out', c.created_at || now);
+        c.last_message_at || null, str(c.last_text, 200), c.last_direction === 'in' ? 'in' : 'out', c.created_at || now, c.hidden === 1 ? 1 : 0, c.ai_reply_mode === 'paused' ? 'paused' : 'new');
     }
     const insMsg = ins(`INSERT OR IGNORE INTO wa_inbox_messages (id, project_id, chat_id, wa_msg_id, direction, source, type, text, original_text, account_id, sender_phone, status, media_state, media_mime, media_name, media_size, at, edited_at, deleted_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -283,6 +314,18 @@ export function restoreProject(db, pid, data) {
       if (!map.lead.has(a.lead_id)) continue;
       insAS.run(nid('asnd'), pid, map.lead.get(a.lead_id), assetIds.get(a.asset_id) || null, ['pdf', 'video', 'link', 'image', 'other'].includes(a.kind) ? a.kind : 'other',
         str(a.name, 300) || 'Asset', str(a.url, 1000), str(a.note, 500), a.sent_at || now);
+    }
+  }
+
+  if (Array.isArray(data.scheduled_followups)) {
+    const insSF = ins(`INSERT INTO scheduled_followups (id, project_id, lead_id, text, send_at, status, reason, attempts, created_by, created_at, updated_at, sent_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`);
+    const STATUSES = ['sent', 'skipped', 'cancelled', 'failed'];
+    for (const f of data.scheduled_followups) {
+      if (!map.lead.has(f.lead_id) || !str(f.text, 4000)) continue;
+      const open = !STATUSES.includes(f.status);
+      insSF.run(nid('sfu'), pid, map.lead.get(f.lead_id), str(f.text, 4000), Number(f.send_at) || now, open ? 'cancelled' : f.status,
+        open ? 'Restored from a backup: schedule it again to send' : str(f.reason, 500) || null, f.created_at || now, now, Number(f.sent_at) || null);
     }
   }
 

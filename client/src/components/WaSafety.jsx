@@ -153,7 +153,7 @@ export default function WaSafety({ canEdit, showToast }) {
           <Stat label="New chats today" value={`${health.today.new_chats} / ${health.today.new_chat_limit}`} />
           <Stat label="Messages today" value={health.today.sent} />
           <Stat label="Last hour" value={`${health.last_hour} / ${health.hour_limit}`} sub={`${health.new_chats_last_hour ?? 0} / ${health.new_chat_hour_limit ?? 3} new chats`} />
-          <Stat label="First messages delivered" value={pct(health.new_chat_delivery_rate)} sub={health.new_chat_delivery_sample ? `last ${health.new_chat_delivery_sample} new chats · pauses under 75 %` : 'not enough data'} />
+          <Stat label="First messages delivered" value={pct(health.new_chat_delivery_rate)} sub={health.new_chat_delivery_sample ? `last ${health.new_chat_delivery_sample} first messages · checked after 2 h` : 'not enough data'} />
           <Stat label="Reply rate" value={pct(health.reply_rate)} sub={health.reply_sample ? `last ${health.reply_sample} new chats` : 'not enough data'} />
           <Stat label="Delivery rate" value={pct(health.delivery_rate)} sub={health.delivery_sample ? `last ${health.delivery_sample} messages` : 'not enough data'} />
           <Stat label="Warm-up" value={health.warmup.enabled ? (health.warmup.day === null ? 'not started' : `day ${health.warmup.day}`) : 'off'}

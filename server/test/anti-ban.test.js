@@ -85,6 +85,18 @@ test('a 403, a restriction close and a notice from WhatsApp all restrict the num
   assert.equal(G.getNumber(pid).restricted_until, null, 'an ordinary drop is not a restriction');
 });
 
+test('small batches and recent first messages do not trigger delivery penalties', () => {
+  reset();
+  const now = Date.now();
+  for (let i = 0; i < 5; i++) send({ now: now - 3 * HOUR });
+  for (let i = 0; i < 20; i++) send({ now: now - HOUR });
+  G.checkRates(pid, now);
+  const health = G.healthStatus(pid, now);
+  assert.equal(health.new_chat_delivery_sample, 5);
+  assert.equal(health.score, 0);
+  assert.equal(health.paused_until, null);
+});
+
 test('low delivery of first messages pauses outreach for 48 h, with the reason', () => {
   reset();
   const now = Date.now();
@@ -97,16 +109,21 @@ test('low delivery of first messages pauses outreach for 48 h, with the reason',
   assert.match(G.gate(pid, { phone: phone(), newChat: true, now }).reason, /Outreach paused/);
   G.resumeOutreach(pid);
   assert.equal(G.gate(pid, { phone: phone(), newChat: false }).ok, true);
+  G.checkRates(pid, now + 3 * DAY);
+  assert.equal(G.healthStatus(pid, now + 3 * DAY).paused_until, null);
 });
 
-test('almost nobody replying pauses outreach', () => {
+test('low replies are reported without penalizing health or pausing outreach', () => {
   reset();
   const now = Date.now();
   for (let i = 0; i < 40; i++) send({ now: now - 2 * DAY - i * MIN, waMsgId: `R${i}` });
   db.prepare('UPDATE wa_sends SET delivered_at = sent_at WHERE project_id = ?').run(pid);
   db.prepare("UPDATE wa_sends SET replied_at = sent_at + 1000 WHERE project_id = ? AND wa_msg_id IN ('R1', 'R2')").run(pid);
   G.checkRates(pid, now);
-  assert.match(G.healthStatus(pid, now).pause_reason || '', /5% replies over the last 40 new chats/);
+  const health = G.healthStatus(pid, now);
+  assert.equal(health.reply_rate, 0.05);
+  assert.equal(health.score, 0);
+  assert.equal(health.paused_until, null);
 });
 
 test('a complaint reply pauses outreach and blocks that contact', () => {

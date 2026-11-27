@@ -53,13 +53,14 @@ export function TaskRow({ task, onChange, goView, showToast, showEntity = true }
   )
 }
 
-// <input type="date"> value → timestamp at 9:00 local time
-const dateToTs = (v) => { if (!v) return null; const d = new Date(v + 'T09:00'); return d.getTime() }
+// The browser interprets the selected date and time in the user’s local timezone.
+const dateToTs = (date, time) => date ? new Date(`${date}T${time || '09:00'}`).getTime() : null
 const tsToDate = (ts) => { const d = new Date(ts); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
 
 export function NewTask({ entityType, entityId, onCreated, showToast, compact = false }) {
   const [title, setTitle] = useState('')
   const [due, setDue] = useState(() => tsToDate(Date.now() + DAY))
+  const [dueTime, setDueTime] = useState('09:00')
   const [priority, setPriority] = useState('normal')
   const [saving, setSaving] = useState(false)
   const submit = async (e) => {
@@ -67,7 +68,7 @@ export function NewTask({ entityType, entityId, onCreated, showToast, compact = 
     if (!title.trim()) return
     setSaving(true)
     try {
-      const t = await createTask({ title: title.trim(), due_at: dateToTs(due), priority, ...(entityType ? { entity_type: entityType, entity_id: entityId } : {}) })
+      const t = await createTask({ title: title.trim(), due_at: dateToTs(due, dueTime), priority, ...(entityType ? { entity_type: entityType, entity_id: entityId } : {}) })
       setTitle('')
       onCreated(t)
     } catch (err) { showToast?.(err.message, true) }
@@ -77,7 +78,9 @@ export function NewTask({ entityType, entityId, onCreated, showToast, compact = 
   return (
     <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
       <input value={title} onChange={e => setTitle(e.target.value)} placeholder={compact ? 'Follow-up task…' : 'What needs doing?'} className={`${input} flex-1 min-w-[160px]`} dir="auto" />
-      <input type="date" value={due} onChange={e => setDue(e.target.value)} className={`${input} [color-scheme:light] dark:[color-scheme:dark]`} />
+      <input type="date" aria-label="Due date" value={due} onChange={e => setDue(e.target.value)} className={`${input} [color-scheme:light] dark:[color-scheme:dark]`} />
+      {due && <input type="time" aria-label="Reminder time" value={dueTime} onChange={e => setDueTime(e.target.value)}
+        className={`${input} [color-scheme:light] dark:[color-scheme:dark]`} />}
       {!compact && (
         <select value={priority} onChange={e => setPriority(e.target.value)} className={input}>
           <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option>

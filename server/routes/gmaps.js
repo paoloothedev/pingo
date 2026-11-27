@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { wrap } from '../lib/async.js';
 import { requirePermission } from './auth.js';
 import { createJob, getJob, listJobs, deleteJob, saveJobs } from '../gmaps/jobs.js';
-import { importJobResults } from '../gmaps/import.js';
+import { importJobResults, reviewJobResults, jobOutcomes } from '../gmaps/import.js';
 import { logAudit } from '../db.js';
 
 const router = Router();
@@ -33,6 +33,12 @@ router.post('/scrape', requirePermission('leads.import'), (req, res) => {
   res.json({ job_id: job.id, status: job.status });
 });
 
+function importSummary(job) {
+  if (!job.imported) return null;
+  const { added, skipped, at } = job.imported;
+  return { added, skipped, at };
+}
+
 router.get('/jobs', requirePermission('leads.import'), (req, res) => {
   const allJobs = listJobs(req.project.id).map(j => ({
     id: j.id,
@@ -44,7 +50,8 @@ router.get('/jobs', requirePermission('leads.import'), (req, res) => {
     total_found: j.totalFound || 0,
     error: j.error,
     query_errors: j.queryErrors || [],
-    imported: j.imported || null,
+    imported: importSummary(j),
+    outcomes: jobOutcomes(j),
     import_error: j.importError || null,
     progress: j.progress,
     current_query: j.currentQuery,
@@ -65,12 +72,13 @@ router.get('/jobs/:id', requirePermission('leads.import'), (req, res) => {
     queries: job.queries,
     options: job.options,
     status: job.status,
-    results: job.results,
+    results: job.status === 'completed' ? reviewJobResults(job) : [],
     result_count: job.results?.length || 0,
     total_found: job.totalFound || 0,
     error: job.error,
     query_errors: job.queryErrors || [],
-    imported: job.imported || null,
+    imported: importSummary(job),
+    outcomes: jobOutcomes(job),
     import_error: job.importError || null,
     progress: job.progress,
     current_query: job.currentQuery,

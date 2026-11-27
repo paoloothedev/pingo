@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useParams, useLocation, useNavigate } from 're
 import { AnimatePresence, motion } from 'framer-motion'
 import Sidebar from './components/Sidebar'
 import Layout from './components/Layout'
+import AiLauncher from './components/AiLauncher'
 import Dashboard from './components/Dashboard'
 import LeadsTable from './components/LeadsTable'
 import DeadList from './components/DeadList'
@@ -138,8 +139,10 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
   setCurrentProjectId(projectId)
 
   const [refreshId, setRefreshId] = useState(0)
+  const [assistantProject, setAssistantProject] = useState(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const menuButtonRef = useRef(null)
   const [stats, setStats] = useState(null)
   const [stages, setStages] = useState([])
   const [tags, setTags] = useState([])
@@ -196,16 +199,30 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
   const loadUnread = useCallback(async () => {
     try { setUnreadChats((await getInboxUnread()).chats) } catch {}
   }, [])
-  // Restriction / automatic pause of the WhatsApp number: shown on every page so nobody keeps pushing outreach
+  // Show workspace-wide outreach status and the next scheduled or estimated change.
   const [waBlock, setWaBlock] = useState(null)
   const seesWa = can(user, 'whatsapp.view') || can(user, 'broadcast.view') || can(user, 'campaigns.send')
   useEffect(() => {
+    setWaBlock(null)
     if (!seesWa || !projectId) return
-    const load = () => getWaHealth().then(h => setWaBlock(h.restricted_until ? { kind: 'restricted', until: h.restricted_until, reason: h.restricted_reason }
-      : h.paused_until ? { kind: 'paused', until: h.paused_until, reason: h.pause_reason } : null)).catch(() => {})
+    let active = true
+    const load = async () => {
+      try {
+        const health = await getWaHealth()
+        if (!active) return
+        if (health.restricted_until) setWaBlock({ kind: 'restricted', until: health.restricted_until, reason: health.restricted_reason })
+        else if (health.paused_until) setWaBlock({ kind: 'paused', until: health.paused_until, reason: health.pause_reason })
+        else if (health.multiplier < 1) {
+          const reason = health.reduced_until ? 'The number is in a recovery period after an earlier pause.' :
+            health.events?.find(event => event.points > 0 && event.detail)?.detail || 'The health score reduced the allowance for first messages.'
+          setWaBlock({ kind: 'slowed', until: health.estimated_normal_at, reason })
+        } else setWaBlock(null)
+      } catch {}
+    }
     load()
-    const t = setInterval(load, 60000)
-    return () => clearInterval(t)
+    const t = setInterval(load, 30000)
+    return () => { active = false; clearInterval(t) }
+
   }, [seesWa, projectId, refreshId])
 
   // Overdue + due-today tasks for the menu badge
@@ -368,7 +385,7 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
       case 'deals':
         return <DealsBoard user={user} refreshId={refreshId} showToast={showToast} goView={goView} />
       case 'scraper':
-        return <GoogleMapsScraper showToast={showToast} refresh={refresh} goView={goView} />
+        return <GoogleMapsScraper campaigns={campaigns} showToast={showToast} refresh={refresh} goView={goView} />
       case 'dead':
         return <DeadList stages={stages} tags={tags} campaigns={campaigns} refreshId={refreshId} openLeadModal={openLeadModal} showToast={showToast} refresh={refresh} goView={goView} />
       case 'campaigns':
@@ -378,7 +395,7 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
       case 'broadcast':
         return <BroadcastPage id={recordId} showToast={showToast} goView={goView} />
       case 'settings':
-        return <Settings user={user} stages={stages} loadStages={loadStages} tags={tags} loadTags={loadTags} refreshId={refreshId} showToast={showToast} refresh={refresh} />
+        return <Settings onOpenAssistant={() => setAssistantProject(projectId)} user={user} stages={stages} loadStages={loadStages} tags={tags} loadTags={loadTags} refreshId={refreshId} showToast={showToast} refresh={refresh} />
       case 'import':
         return <Import showToast={showToast} refresh={refresh} goView={goView} />
       default:
@@ -408,6 +425,7 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
         toggleSidebar={toggleSidebar}
         mobileMenuOpen={mobileMenuOpen}
         closeMobileMenu={closeMobileMenu}
+        menuButtonRef={menuButtonRef}
         user={user}
         onLogout={onLogout}
         project={project}
@@ -418,7 +436,8 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
         dueFollowups={dueFollowups}
         openTour={() => setTouring(true)}
       />
-      <Layout sidebarCollapsed={sidebarCollapsed} openMobileMenu={openMobileMenu}>
+      <Layout sidebarCollapsed={sidebarCollapsed} mobileMenuOpen={mobileMenuOpen} menuButtonRef={menuButtonRef} openMobileMenu={openMobileMenu}
+        openSearch={() => setSearchOpen(true)} project={project}>
         {showClock && <ClockWidget timezone={timezone} />}
         {user?.default_password && (
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300/60 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
@@ -427,17 +446,21 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
           </div>
         )}
         {waBlock && (
-          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-900/20 px-3 py-2 text-xs text-red-800 dark:text-red-300">
-            <span className="flex-1 min-w-[200px]" dir="auto">
-              <span className="font-semibold">{waBlock.kind === 'restricted' ? 'WhatsApp restricted this number.' : 'WhatsApp outreach is paused.'}</span>{' '}
-              {waBlock.reason}. No broadcasts, sequences or first messages until {new Date(waBlock.until).toLocaleString()}; replies to people who wrote in the last 24 h still work.
-            </span>
-            <button onClick={() => goView('settings?tab=whatsapp')} className="font-medium underline underline-offset-2">Details</button>
+          <div role="status" className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-xs ${waBlock.kind === 'slowed'
+            ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100'
+            : 'border-red-300 bg-red-50 text-red-800 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300'}`}>
+            <div className="min-w-0 flex-1 break-words" dir="auto">
+              <p className="font-semibold">{waBlock.kind === 'restricted' ? 'WhatsApp restricted this number' : waBlock.kind === 'paused' ? 'WhatsApp outreach is paused' : 'WhatsApp outreach is slowed'}</p>
+              {waBlock.reason && <p>{waBlock.reason}</p>}
+              {waBlock.until && <p>{waBlock.kind === 'slowed' ? 'Estimated return to normal pacing' : 'Outreach blocked until'} {new Date(waBlock.until).toLocaleString()}</p>}
+              {waBlock.kind !== 'slowed' && <p>You can still reply to people who wrote in the past 24 hours.</p>}
+            </div>
+            <button onClick={() => goView('settings?tab=whatsapp')} className="font-medium underline underline-offset-2">Status and actions</button>
           </div>
         )}
         <AnimatePresence mode="wait">
           <motion.div
-            key={view === 'inbox' ? 'inbox' : view + (recordId || '')}
+            key={projectId + (view === 'inbox' ? 'inbox' : view + (recordId || ''))}
             variants={pageVariants}
             initial="initial"
             animate="animate"
@@ -454,6 +477,11 @@ function ProjectShell({ user, onLogout, darkMode, toggleDarkMode }) {
 
       {touring && <Tour close={() => setTouring(false)} />}
       <GlobalSearch open={searchOpen} close={() => setSearchOpen(false)} onPick={onSearchPick} />
+      {can(user, 'settings.edit') && <AiLauncher key={projectId} open={assistantProject === projectId}
+        pageContext={assistantProject === projectId ? { path: location.pathname, view, recordId } : null}
+        onOpen={() => setAssistantProject(projectId)} onClose={() => setAssistantProject(null)}
+        onCampaignPrepared={['campaigns.view', 'campaigns.edit', 'leads.import', 'leads.edit'].every(permission => can(user, permission))
+          ? runId => { setAssistantProject(null); goView(`campaigns?prep=${encodeURIComponent(runId)}`) } : undefined} />}
       <Toast msg={toastMsg} />
     </div>
   )

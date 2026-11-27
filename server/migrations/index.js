@@ -28,7 +28,14 @@ import * as m024 from './024-safer-whatsapp.js';
 import * as m025 from './025-followups.js';
 import * as m026 from './026-meetings.js';
 
-export const MIGRATIONS = [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026];
+import * as m027 from './027-wa-hidden-chats.js';
+import * as m028 from './028-wa-ai-reply-mode.js';
+import * as m029 from './029-meeting-audio.js';
+import * as m030 from './030-task-push.js';
+import * as m031 from './031-campaign-preparation.js';
+import * as m032 from './032-scheduled-followups.js';
+
+export const MIGRATIONS = [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032];
 
 export function runMigrations(db) {
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)');

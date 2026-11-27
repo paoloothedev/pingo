@@ -2,16 +2,17 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { io } from 'socket.io-client'
 import {
   ArrowLeft, Check, Checks, CheckCircle, ArrowCounterClockwise, ChatCircleText, DownloadSimple, File as FileIcon, MagnifyingGlass, MapPin,
-  PaperPlaneRight, Plus, Prohibit, Spinner, UserPlus, Warning, X, Sparkle,
+  PaperPlaneRight, Plus, Prohibit, Spinner, UserPlus, Warning, X, Sparkle, EyeSlash, WhatsappLogo,
 } from '@phosphor-icons/react'
 import {
   getChats, getChat, getChatMessages, getChatMedia, markChatRead, sendChatMessage, updateChat, createContactFromChat, openChat,
-  getProjectMembers, getLeads, getCurrentProjectId, suggestReply,
+  getProjectMembers, getLeads, getCurrentProjectId, suggestReply, getFollowups,
 } from '../api'
 import { can } from '../permissions'
 
 const FILTERS = [
   { id: 'open', label: 'Open' },
+  { id: 'needs_reply', label: 'Needs reply' },
   { id: 'unread', label: 'Unread' },
   { id: 'hot', label: 'Hot', title: 'The AI says: interested or asked a question' },
   { id: 'mine', label: 'Mine' },
@@ -57,13 +58,15 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
   const [newChatOpen, setNewChatOpen] = useState(false)
   const [changed, setChanged] = useState({ tick: 0, chatId: null })
   const canSend = can(user, 'campaigns.send')
+  const canHide = can(user, 'whatsapp.control')
   const listSeq = useRef(0)
 
   const loadChats = useCallback(async () => {
     const seq = ++listSeq.current
     try {
-      const r = await getChats({ filter, q: search.trim(), limit: 100 })
-      if (seq === listSeq.current) setChats(r.chats)
+      const r = filter === 'followups' ? await getFollowups() : await getChats({ filter, q: search.trim(), limit: 100 })
+      if (seq === listSeq.current) setChats(filter === 'followups' ? r.items.filter(item =>
+        item.reason !== 'replied' && [item.name, item.phone].some(value => value?.toLowerCase().includes(search.trim().toLowerCase()))) : r.chats)
     } catch (err) { showToast(err.message, true) }
   }, [filter, search, showToast])
 
@@ -81,6 +84,7 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
     const pid = getCurrentProjectId()
     const s = io(window.location.origin, { withCredentials: true })
     s.on('connect', () => s.emit('join_project', pid))
+    s.on('disconnect', () => setWaStatus({ status: 'offline', ready: false }))
     s.on('wa_status', (p) => { if (!p.projectId || p.projectId === pid) setWaStatus(p) })
     let timer = null
     s.on('wa_inbox', (p) => {
@@ -93,31 +97,49 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
   }, [onUnreadChange])
 
   const open = (id) => goView(`inbox/${id}`)
-  const afterChatChange = () => { loadChats(); onUnreadChange?.() }
+  const afterChatChange = useCallback(() => { loadChats(); onUnreadChange?.() }, [loadChats, onUnreadChange])
+  const restoreChat = async id => {
+    try {
+      await updateChat(id, { hidden: false })
+      afterChatChange()
+      showToast('Conversation restored')
+    } catch (error) { showToast(error.message, true) }
+  }
   const disconnected = waStatus && !waStatus.ready
 
   return (
     <div className="-mt-2">
-      <div className="flex h-[calc(100dvh-8.5rem)] md:h-[calc(100dvh-6rem)] min-h-[420px] rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+      <div className="flex h-[calc(100dvh-8.5rem)] md:h-[calc(100dvh-6rem)] min-h-[320px] md:min-h-[420px] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-sm">
         {/* Chat list */}
         <aside className={`${chatId ? 'hidden md:flex' : 'flex'} flex-col w-full md:w-80 lg:w-96 shrink-0 md:border-r border-zinc-200 dark:border-zinc-800 min-w-0`}>
-          <div className="px-3 pt-3 pb-2 space-y-2 border-b border-zinc-200 dark:border-zinc-800">
+          <div className="bg-pingo-ink px-3 py-4 text-white sm:px-4">
             <div className="flex items-center justify-between gap-2">
-              <h1 className="text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">Inbox</h1>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-pingo-mint/15 text-pingo-mint"><WhatsappLogo size={22} /></span>
+                <div className="min-w-0">
+                  <h1 className="truncate text-lg font-semibold tracking-tight">WhatsApp inbox</h1>
+                  <button type="button" onClick={() => goView('settings?tab=whatsapp')} className="flex items-center gap-1.5 text-xs text-pingo-mint hover:underline">
+                    <span aria-hidden="true" className={`size-1.5 rounded-full ${waStatus?.ready ? 'bg-pingo-mint' : 'bg-amber-300'}`} />
+                    {waStatus?.ready ? 'Connected' : waStatus ? 'Connection settings' : 'Checking connection…'}
+                  </button>
+                </div>
+              </div>
               {canSend && (
-                <button onClick={() => setNewChatOpen(true)} className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg text-[11px] font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors">
+                <button onClick={() => setNewChatOpen(true)} className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg bg-pingo-mint px-2.5 text-xs font-semibold text-pingo-ink hover:bg-emerald-200">
                   <Plus size={12} weight="bold" /> New chat
                 </button>
               )}
             </div>
-            <div className="relative">
+          </div>
+          <div className="space-y-2 border-b border-zinc-200 p-3 dark:border-zinc-800">
+            {filter !== 'hidden' && <div className="relative">
               <MagnifyingGlass size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
-              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search names, numbers, messages"
-                className="w-full h-8 pl-8 pr-2 rounded-lg text-xs border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-emerald-500" />
-            </div>
-            <div className="flex gap-1 overflow-x-auto -mx-1 px-1 pb-0.5">
-              {FILTERS.map(f => (
-                <button key={f.id} onClick={() => setFilter(f.id)} title={f.title} className={`px-2.5 h-6 shrink-0 rounded-full text-[11px] font-medium transition-colors ${
+              <input value={search} onChange={e => setSearch(e.target.value)} placeholder={filter === 'followups' ? 'Search follow-ups' : 'Search names, numbers, messages'}
+                aria-label="Search WhatsApp conversations" className="w-full h-10 pl-8 pr-2 rounded-lg text-xs border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-emerald-500" />
+            </div>}
+            <div className="flex flex-wrap gap-1">
+              {[...FILTERS, ...(can(user, 'leads.view') ? [{ id: 'followups', label: 'Follow-ups due' }] : []), ...(canHide ? [{ id: 'hidden', label: 'Hidden' }] : [])].map(f => (
+                <button key={f.id} onClick={() => { if (f.id !== filter) { listSeq.current++; setChats(null); setFilter(f.id) } }} title={f.title} aria-pressed={filter === f.id} className={`px-2.5 min-h-9 shrink-0 rounded-full text-[11px] font-medium transition-colors ${
                   filter === f.id ? 'bg-emerald-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
                 }`}>{f.label}</button>
               ))}
@@ -127,10 +149,21 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
             {chats === null && <div className="p-6 flex justify-center"><Spinner size={18} className="animate-spin text-zinc-400" /></div>}
             {chats?.length === 0 && (
               <p className="p-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                {search ? 'Nothing matches that search.' : filter === 'open' ? 'No conversations yet. New WhatsApp messages will appear here.' : 'No chats here.'}
+                {filter === 'hidden' ? 'No hidden chats.' : filter === 'followups' ? 'No follow-ups match.' : search ? 'Nothing matches that search.' : filter === 'open' ? 'No conversations yet. New WhatsApp messages will appear here.' : 'No chats here.'}
               </p>
             )}
-            {chats?.map(c => (
+            {chats?.map(c => filter === 'followups' ? (
+              <button key={c.id} type="button" onClick={() => c.chat_id ? open(c.chat_id) : goView(`contact/${c.id}`)}
+                className="block w-full border-b border-zinc-100 px-3 py-2.5 text-start hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800">
+                <span className="block truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{c.name}</span>
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{c.reason === 'overdue' ? 'Overdue' : 'Due today'} · {c.chat_id ? 'Open chat' : 'Open contact'}</span>
+              </button>
+            ) : filter === 'hidden' ? (
+              <div key={c.id} className="flex items-center justify-between gap-2 border-b border-zinc-200 p-3 text-sm dark:border-zinc-800">
+                <span className="min-w-0 truncate" dir="auto">{chatTitle(c)}</span>
+                <button className={headerBtn} onClick={() => restoreChat(c.id)}>Restore to inbox</button>
+              </div>
+            ) : (
               <button key={c.id} onClick={() => open(c.id)} className={`w-full text-left px-3 py-2.5 border-b border-zinc-100 dark:border-zinc-800/70 transition-colors ${
                 c.id === chatId ? 'bg-emerald-50 dark:bg-emerald-500/10' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
               }`}>
@@ -155,11 +188,12 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
         <section className={`${chatId ? 'flex' : 'hidden md:flex'} flex-1 flex-col min-w-0`}>
           {chatId
             ? <Thread key={chatId} chatId={chatId} user={user} canSend={canSend} disconnected={disconnected} members={members} changed={changed}
-                showToast={showToast} goView={goView} onChatChange={afterChatChange} />
+                showToast={showToast} goView={goView} onChatChange={afterChatChange} canHide={canHide} />
             : (
               <div className="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center">
-                <ChatCircleText size={32} className="text-zinc-300 dark:text-zinc-600" />
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">Pick a conversation. Every message in and out is saved here.</p>
+                <span className="grid size-16 place-items-center rounded-2xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-pingo-mint"><ChatCircleText size={30} /></span>
+                <h2 className="mt-2 text-lg font-semibold">Open a conversation</h2>
+                <p className="text-sm text-zinc-500 dark:text-zinc-400">Choose a chat from the inbox to see its messages.</p>
               </div>
             )}
         </section>
@@ -169,8 +203,9 @@ export default function Inbox({ chatId, user, showToast, goView, onUnreadChange 
   )
 }
 
-function Thread({ chatId, user, canSend, disconnected, members, changed, showToast, goView, onChatChange }) {
+function Thread({ chatId, user, canSend, canHide, disconnected, members, changed, showToast, goView, onChatChange }) {
   const [chat, setChat] = useState(null)
+  const [loadError, setLoadError] = useState('')
   const [messages, setMessages] = useState(null)
   const [hasMore, setHasMore] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -184,6 +219,7 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
   const load = useCallback(async () => {
     try {
       const [c, r] = await Promise.all([getChat(chatId), getChatMessages(chatId, { limit: 100 })])
+      setLoadError('')
       setChat(c)
       // Keep older pages already loaded; the latest page replaces what it covers (statuses change)
       setMessages(prev => {
@@ -194,8 +230,25 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
       })
       setHasMore(prev => prev || r.has_more)
       if (c.unread > 0) { await markChatRead(chatId); onChatChange() }
-    } catch (err) { showToast(err.message, true); setMessages(prev => prev || []) }
+    } catch (err) {
+      setChat(null)
+      setMessages(null)
+      setLoadError(err.message)
+    }
   }, [chatId, onChatChange, showToast])
+
+  useEffect(() => {
+    let active = true
+    const takeOver = () => {
+      if (document.visibilityState !== 'visible') return
+      markChatRead(chatId, true).then(() => {
+        if (active) setChat(current => current ? { ...current, ai_reply_mode: 'paused' } : current)
+      }).catch(() => {})
+    }
+    takeOver()
+    document.addEventListener('visibilitychange', takeOver)
+    return () => { active = false; document.removeEventListener('visibilitychange', takeOver) }
+  }, [chatId])
 
   useEffect(() => { load() }, [load])
   useEffect(() => { if (changed.chatId === chatId) load() }, [changed.tick]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -255,12 +308,29 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
     } catch (err) { showToast(err.message, true) }
   }
 
+  const hideChat = async () => {
+    if (!window.confirm('Hide this conversation from everyone in this workspace? Messages received while hidden will be skipped by the inbox.')) return
+    try {
+      await updateChat(chatId, { hidden: true })
+      goView('inbox')
+      onChatChange()
+      showToast('Conversation hidden')
+    } catch (error) { showToast(error.message, true) }
+  }
+
+  if (loadError) return (
+    <div className="m-auto p-4 text-center text-sm text-zinc-500 dark:text-zinc-400">
+      <p>{loadError}</p>
+      <button onClick={() => goView('inbox')} className="mt-2 min-h-11 text-emerald-700 dark:text-emerald-400">Back to inbox</button>
+    </div>
+  )
+
   if (!chat || !messages) return <div className="flex-1 flex items-center justify-center"><Spinner size={18} className="animate-spin text-zinc-400" /></div>
 
   return (
     <>
       <header className="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-zinc-200 dark:border-zinc-800">
-        <button onClick={() => goView('inbox')} className="md:hidden w-7 h-7 flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label="Back to chats"><ArrowLeft size={16} /></button>
+        <button onClick={() => goView('inbox')} className="md:hidden size-11 shrink-0 flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label="Back to chats"><ArrowLeft size={16} /></button>
         <div className="flex-1 min-w-[120px]">
           {chat.lead_id
             ? <button dir="auto" onClick={() => goView(`contact/${chat.lead_id}`)} className="block max-w-full truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:text-emerald-600 dark:hover:text-emerald-400">{chatTitle(chat)}</button>
@@ -275,6 +345,12 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
         )}
         {canSend ? (
           <>
+            <select aria-label="WhatsApp AI replies" value={chat.ai_reply_mode || 'new'} onChange={e => change({ ai_reply_mode: e.target.value })}
+              className="h-7 max-w-[150px] rounded-lg border border-zinc-200 bg-white px-1.5 text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+              <option value="paused">AI paused</option>
+              <option value="enabled">Enable AI replies</option>
+              <option value="new">First reply only</option>
+            </select>
             <select value={chat.assigned_to || ''} onChange={e => change({ assigned_to: e.target.value || null })} aria-label="Assign chat"
               className="h-7 max-w-[130px] px-1.5 rounded-lg text-[11px] border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300">
               <option value="">Unassigned</option>
@@ -285,6 +361,7 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
               : <button onClick={() => change({ status: 'open' })} className={headerBtn}><ArrowCounterClockwise size={13} /> Reopen</button>}
           </>
         ) : chat.assigned_name && <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{chat.assigned_name}</span>}
+        {canHide && <button onClick={hideChat} className={headerBtn}><EyeSlash size={14} /> Hide chat</button>}
       </header>
 
       <div ref={scroller} onScroll={onScroll} className="flex-1 overflow-y-auto px-3 py-3 space-y-1 bg-zinc-50 dark:bg-zinc-950/40">
@@ -337,15 +414,15 @@ function Thread({ chatId, user, canSend, disconnected, members, changed, showToa
                 try { setText((await suggestReply(chatId)).text) } catch (err) { showToast(err.message, true) }
                 setSuggesting(false)
               }} disabled={suggesting || chat.do_not_contact} title="Suggest a reply with AI (you can edit it before sending)" aria-label="Suggest a reply"
-              className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-700 text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-900/20 disabled:opacity-40">
+              className="size-11 md:size-9 shrink-0 flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-700 text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-900/20 disabled:opacity-40">
               {suggesting ? <Spinner size={15} className="animate-spin" /> : <Sparkle size={15} />}
             </button>
             <textarea dir="auto" rows={1} value={text} onChange={e => setText(e.target.value)} disabled={chat.do_not_contact} maxLength={4000}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
               placeholder="Write a message. Enter sends it on WhatsApp."
-              className="flex-1 min-w-0 max-h-32 min-h-[36px] resize-y px-3 py-2 rounded-lg text-xs border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-50" />
+              className="flex-1 min-w-0 max-h-32 min-h-11 md:min-h-9 resize-y px-3 py-2 rounded-lg text-xs border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-50" />
             <button onClick={send} disabled={!text.trim() || sending || chat.do_not_contact} aria-label="Send"
-              className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 transition-colors">
+              className="size-11 md:size-9 shrink-0 flex items-center justify-center rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 transition-colors">
               {sending ? <Spinner size={15} className="animate-spin" /> : <PaperPlaneRight size={15} weight="fill" />}
             </button>
           </div>
@@ -362,6 +439,7 @@ const headerBtn = 'inline-flex items-center gap-1 px-2 h-7 rounded-lg text-[11px
 function senderLabel(m) {
   if (m.source === 'broadcast') return m.job_name ? `Broadcast · ${m.job_name}` : 'Broadcast'
   if (m.source === 'phone') return 'From the phone'
+  if (m.source === 'ai') return 'AI auto-reply'
   return m.sent_by || null
 }
 

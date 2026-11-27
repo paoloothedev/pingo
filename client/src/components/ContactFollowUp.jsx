@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react'
 import { PencilSimple, PaperPlaneTilt, Check, Plus, X, Sparkle, ArrowSquareOut } from '@phosphor-icons/react'
-import { updateLead, markFollowupSent, getAssets, logContactAsset, removeContactAsset, applyStageSuggestion, getFollowupTemplates, assetFileUrl } from '../api'
+import { updateLead, markFollowupSent, getAssets, logContactAsset, removeContactAsset, applyStageSuggestion, getFollowupTemplates, assetFileUrl, getContactSchedule } from '../api'
 import { formatDate, toDateInput, fromDateInput } from '../format'
 import { Panel } from './RecordParts'
-import { TempBadge, TEMPS, DraftEditor, SendReview, SendChooser, EmailModal, relDay, ago, btn, primaryBtn, input } from './FollowUpParts'
+import { TempBadge, TEMPS, DraftEditor, SendReview, SendChooser, EmailModal, ScheduleControl, relDay, ago, btn, primaryBtn, input } from './FollowUpParts'
 import { AssetIcon } from './FollowUps'
 
 const link = 'inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline'
@@ -31,7 +31,9 @@ export function FollowUpPanel({ contact, digits, user, canEdit, canSend, showToa
   const [reviewing, setReviewing] = useState(false)
   const [emailing, setEmailing] = useState(false)
   const [choosing, setChoosing] = useState(false)
+  const [scheduled, setScheduled] = useState(null)
   const c = contact
+  useEffect(() => { getContactSchedule(c.id).then(r => setScheduled(r.item)).catch(() => {}) }, [c.id, c.followups_sent])
   const draft = c.followup_message || ''
   const waitingForUs = c.last_inbound_at && c.last_inbound_at > (c.last_outbound_at || 0)
   const due = c.next_followup_at && c.next_followup_at <= new Date().setHours(23, 59, 59, 999)
@@ -63,6 +65,7 @@ export function FollowUpPanel({ contact, digits, user, canEdit, canSend, showToa
           {canEdit && <button onClick={markSent} className={btn} title="You sent it yourself: count it and plan the next one"><Check size={13} /> Mark sent</button>}
         </div>
       )}
+      {!editing && <ScheduleControl contact={c} scheduled={scheduled} canSchedule={canSend} showToast={showToast} onChange={setScheduled} />}
 
       <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800">
         {details

@@ -24,3 +24,9 @@ server/test
 scripts
 *.md
 *.log
+
+**/.chatgpt
+
+server/meeting_audio
+
+**/.pingo-push-keys.json

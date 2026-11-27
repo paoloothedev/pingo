@@ -144,4 +144,86 @@ router.get('/reply-time', requirePermission('leads.view'), (req, res) => {
     by_segment: [...bySegment.entries()].map(([segment, list]) => ({ segment, ...summary(list) })).sort((a, b) => b.replies - a.replies) });
 });
 
+const WEEKLY_METRICS = ['sent', 'delivered', 'replied', 'meeting', 'won'];
+
+function weeklyTotals(rows) {
+  return Object.fromEntries(WEEKLY_METRICS.map(key => [key, rows.reduce((total, row) => total + Number(row[key]), 0)]));
+}
+
+function weeklyGroups(rows, labelOf, keyOf = labelOf) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return [...groups.entries()].map(([id, members]) => ({ id, label: labelOf(members[0]), ...weeklyTotals(members) }))
+    .sort((a, b) => b.sent - a.sent || a.label.localeCompare(b.label));
+}
+
+function nextCampaign(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (row.country === 'Unknown' || row.country === 'Other' || row.category === 'Unclassified') continue;
+    const countryGroup = groups.get(row.country) || new Map();
+    if (!countryGroup.has(row.category)) countryGroup.set(row.category, []);
+    countryGroup.get(row.category).push(row);
+    groups.set(row.country, countryGroup);
+  }
+  const candidates = [...groups].flatMap(([country, categories]) =>
+    [...categories].map(([category, members]) => ({ country, category, ...weeklyTotals(members) })));
+  const rate = (a, b, key) => b[key] / b.sent - a[key] / a.sent;
+  return candidates.filter(group => group.sent >= 3 && (group.won || group.meeting || group.replied))
+    .sort((a, b) => rate(a, b, 'won') || rate(a, b, 'meeting') || rate(a, b, 'replied') ||
+      b.sent - a.sent || a.category.localeCompare(b.category) || a.country.localeCompare(b.country))[0] || null;
+}
+
+router.get('/campaign-weekly', requirePermission('campaigns.view'), (req, res) => {
+  const end = Date.now();
+  const start = end - 7 * DAY;
+  const pid = req.project.id;
+  const rows = getDB().prepare(`
+    WITH touches AS (
+      SELECT l.id AS lead_id, l.category, l.phone, l.last_inbound_at, jl.id AS touch_id, jl.sent_at,
+        c.name AS campaign_name, c.id AS campaign_id,
+        ROW_NUMBER() OVER (PARTITION BY l.id ORDER BY jl.sent_at DESC, jl.id DESC) AS recency
+      FROM broadcast_jobs j
+      JOIN campaigns c ON c.id = j.campaign_id AND c.project_id = j.project_id
+      JOIN job_leads jl ON jl.job_id = j.id
+      JOIN leads l ON l.id = jl.lead_id AND l.project_id = j.project_id
+      WHERE j.project_id = @pid AND jl.status = 'sent' AND jl.sent_at >= @start AND jl.sent_at <= @end
+    ), latest AS (SELECT * FROM touches WHERE recency = 1)
+    SELECT t.*,
+      (SELECT s.text FROM wa_sends s WHERE s.project_id = @pid AND s.job_lead_id = t.touch_id
+        AND s.text IS NOT NULL ORDER BY s.sent_at, s.id LIMIT 1) AS opening_text,
+      EXISTS(SELECT 1 FROM wa_sends s WHERE s.project_id = @pid AND s.job_lead_id = t.touch_id
+        AND s.delivered_at BETWEEN t.sent_at AND @end) AS delivered,
+      (COALESCE(t.last_inbound_at BETWEEN t.sent_at AND @end, 0) OR EXISTS (
+        SELECT 1 FROM wa_sends s WHERE s.project_id = @pid AND s.job_lead_id = t.touch_id
+          AND s.replied_at BETWEEN t.sent_at AND @end
+      )) AS replied,
+      (EXISTS (SELECT 1 FROM meetings m WHERE m.project_id = @pid AND m.lead_id = t.lead_id
+         AND m.started_at BETWEEN t.sent_at AND @end)
+        OR EXISTS (SELECT 1 FROM activities a WHERE a.project_id = @pid AND a.entity_type = 'contact'
+         AND a.entity_id = t.lead_id AND a.type = 'meeting' AND a.created_at BETWEEN t.sent_at AND @end)) AS meeting,
+      EXISTS (SELECT 1 FROM deals d WHERE d.project_id = @pid AND d.contact_id = t.lead_id AND d.status = 'won'
+        AND d.won_at BETWEEN t.sent_at AND @end) AS won
+    FROM latest t
+  `).all({ pid, start, end }).map(row => ({
+    sent: true, delivered: !!(row.delivered || row.replied), replied: !!row.replied, meeting: !!row.meeting, won: !!row.won,
+    category: row.category?.trim() || 'Unclassified', country: countryOf(row.phone), opening: openingOf(row.opening_text) || 'Unknown',
+    campaign: row.campaign_name, campaign_id: row.campaign_id,
+  }));
+  res.json({
+    start, end, total: weeklyTotals(rows),
+    breakdowns: {
+      campaign: weeklyGroups(rows, r => r.campaign, r => r.campaign_id).slice(0, 10),
+      category: weeklyGroups(rows, r => r.category).slice(0, 10),
+      country: weeklyGroups(rows, r => r.country).slice(0, 10),
+      opening: weeklyGroups(rows, r => r.opening).slice(0, 10),
+    },
+    suggestion: nextCampaign(rows),
+  });
+});
+
 export default router;

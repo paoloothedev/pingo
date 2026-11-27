@@ -3,9 +3,9 @@
 export const RATE = 16000;
 
 export class Segmenter {
-  constructor({ onSegment, silenceMs = 700, maxMs = 14000, minMs = 600, preRollMs = 250, ratio = 3.2, minLevel = 0.006 } = {}) {
+  constructor({ onSegment, silenceMs = 700, maxMs = 14000, minMs = 350, preRollMs = 250, ratio = 3, minLevel = 0.003 } = {}) {
     Object.assign(this, { onSegment, silenceMs, maxMs, minMs, preRollMs, ratio, minLevel });
-    this.noise = 0.004;
+    this.noise = 0.001;
     this.buf = [];
     this.len = 0;
     this.pre = [];

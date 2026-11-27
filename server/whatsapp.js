@@ -1,4 +1,4 @@
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore, fetchLatestWaWebVersion, downloadMediaMessage } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore, fetchLatestWaWebVersion, downloadMediaMessage, generateMessageIDV2 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode';
 import pino from 'pino';
 import fs from 'fs';
@@ -38,6 +38,7 @@ function getClientState(projectId) {
       lastError: null,
       phone: null,
       authDir,
+      outgoingSources: new Map(),
     });
   }
   return clients.get(projectId);
@@ -364,7 +365,8 @@ export async function initClient(projectId) {
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     for (const msg of messages) {
       const address = await chatAddress(s, msg.key);
-      if (address) emit(projectId, { type: 'message', msg, upsert: type, senderPhone: s.phone, ...address });
+      const source = msg.key?.fromMe ? s.outgoingSources.get(msg.key.id) : undefined;
+      if (address) emit(projectId, { type: 'message', msg, upsert: type, senderPhone: s.phone, source, ...address });
       if (type !== 'notify' || msg.key.fromMe) continue;
       const body = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
       const from = msg.key.remoteJid;
@@ -384,6 +386,14 @@ export async function initClient(projectId) {
     }
   });
 
+  sock.ev.on('chats.update', async chats => {
+    for (const chat of chats) {
+      if (chat.unreadCount !== 0 || typeof chat.id !== 'string' || s.sock !== sock) continue;
+      const address = await chatAddress(s, { remoteJid: chat.id });
+      if (address) emit(projectId, { type: 'chat_read', ...address });
+    }
+  });
+
   sock.ev.on('messages.update', (messages) => {
     for (const msg of messages) {
       if (msg.update.status) {
@@ -396,6 +406,13 @@ export async function initClient(projectId) {
   });
 
   console.log(`[wa:${projectId}] Initializing Baileys client...`);
+}
+
+function sendTracked(s, address, text, source) {
+  const messageId = generateMessageIDV2(s.sock.user?.id);
+  s.outgoingSources.set(messageId, source);
+  setTimeout(() => s.outgoingSources.delete(messageId), 60_000).unref();
+  return s.sock.sendMessage(address, { text }, { messageId });
 }
 
 export async function sendMessage(projectId, phone, text) {
@@ -413,7 +430,7 @@ export async function sendMessage(projectId, phone, text) {
   await sleep(typingDuration);
 
   const varied = parseSpintax(text);
-  await s.sock.sendMessage(jid, { text: varied });
+  await sendTracked(s, jid, varied, 'broadcast');
 
   try { await s.sock.sendPresenceUpdate('paused', jid); } catch {}
   await sleep(2000 + Math.random() * 2000);
@@ -440,7 +457,7 @@ export async function sendHumanMessage(projectId, phone, text, { typingMsPerChar
   await sleep(typingDuration);
 
   const varied = spin ? parseSpintax(text) : text;
-  const sentMsg = await s.sock.sendMessage(jid, { text: varied });
+  const sentMsg = await sendTracked(s, jid, varied, 'broadcast');
   const msgId = sentMsg?.key?.id || 'unknown';
   console.log(`[wa:${projectId}] Sent to ${jid}, msgId: ${msgId}`);
 
@@ -454,15 +471,18 @@ export async function sendHumanMessage(projectId, phone, text, { typingMsPerChar
 }
 
 // A person typing in the inbox: they already took their time, so only a short typing indicator. `address` is a full jid.
-export async function sendChatText(projectId, address, text) {
+export async function sendChatText(projectId, address, text, { source = 'inbox', shouldSend } = {}) {
   const s = getClientState(projectId);
   if (!s.sock || !s.sockReady) throw new Error('WhatsApp not connected');
   if (s.status === 'restricted') throw new Error('Account restricted: ' + (s.restrictionReason || 'Linked device restricted by WhatsApp'));
   try { await s.sock.sendPresenceUpdate('composing', address); } catch {}
   await sleep(Math.min(4000, 800 + text.length * 15));
-  const sent = await s.sock.sendMessage(address, { text });
-  s.sock.sendPresenceUpdate('paused', address).catch(() => {});
-  return sent;
+  try {
+    if (shouldSend && !shouldSend()) return null;
+    return await sendTracked(s, address, text, source);
+  } finally {
+    s.sock?.sendPresenceUpdate('paused', address).catch(() => {});
+  }
 }
 
 export async function downloadMedia(projectId, msg) {

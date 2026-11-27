@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { useSearchParams } from 'react-router-dom'
 import {
   DownloadSimple, UploadSimple, FileCsv, ClipboardText,
   Tag, WhatsappLogo, Signpost, GearSix, UsersThree, Lock, UserCircle, ChartLine, Kanban, SlidersHorizontal, Plugs, Sparkle, ArrowsClockwise
@@ -48,10 +49,14 @@ const NAV = [
 
 export default function Settings({ user, ...props }) {
   const tabs = NAV.filter(item => can(user, ...item.perms))
-  const [activeTab, setActiveTab] = useState(() => {
-    const wanted = new URLSearchParams(window.location.search).get('tab')
-    return tabs.some(t => t.id === wanted) ? wanted : (tabs[0]?.id || 'account')
-  })
+  const [params, setParams] = useSearchParams()
+  const wanted = params.get('tab')
+  const activeTab = tabs.some(tab => tab.id === wanted) ? wanted : (tabs[0]?.id || 'account')
+  const setActiveTab = id => {
+    const updated = new URLSearchParams(params)
+    updated.set('tab', id)
+    setParams(updated, { replace: true })
+  }
   const [countryCode, setCountryCode] = useState('')
   const [showCompanies, setShowCompanies] = useState(false)
   const [showClock, setShowClock] = useState(false)
@@ -175,7 +180,7 @@ export default function Settings({ user, ...props }) {
         )
       case 'account': return <AccountProfile user={user} showToast={showToast} />
       case 'followups': return <FollowUpSettings showToast={showToast} />
-      case 'ai': return <AiSettings showToast={showToast} />
+      case 'ai': return <AiSettings showToast={showToast} onOpenAssistant={props.onOpenAssistant} />
       case 'mcp': return <AiConnect showToast={showToast} />
       case 'tags': return <TagsView {...props} />
       case 'stages': return <Stages {...props} />

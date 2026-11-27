@@ -18,12 +18,26 @@ const page = `<!doctype html><script type="module">
 import { Segmenter, RATE } from '/seg.js';
 const buf = await (await fetch('/audio.wav')).arrayBuffer();
 const decoded = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(buf);
-const ctx = new OfflineAudioContext(1, Math.ceil(decoded.duration * RATE), RATE);
-const src = ctx.createBufferSource(); src.buffer = decoded; src.connect(ctx.destination); src.start();
-const pcm = (await ctx.startRendering()).getChannelData(0);
+const frameCount = Math.ceil(decoded.duration * RATE / 1600);
+const ctx = new OfflineAudioContext(1, frameCount * 1600, RATE);
+await ctx.audioWorklet.addModule('/capture-worklet.js');
+const src = ctx.createBufferSource(); src.buffer = decoded;
+const capture = new AudioWorkletNode(ctx, 'capture', { channelCount: 1, channelCountMode: 'explicit' });
+const frames = [];
+let finishCapture;
+const captured = new Promise(res => { finishCapture = res; });
+capture.port.onmessage = ({ data }) => {
+  frames.push(data);
+  if (frames.length >= frameCount) finishCapture();
+};
+const silence = ctx.createConstantSource(); silence.offset.value = 1e-8;
+src.connect(capture); silence.connect(capture); capture.connect(ctx.destination); src.start(); silence.start();
+await ctx.startRendering();
+await Promise.race([captured, new Promise(res => setTimeout(res, 1500))]);
+if (frames.length < frameCount - 1) throw new Error('The audio worklet did not deliver all of the sample');
 const w = new Worker('/whisper-worker.js', { type: 'module' });
 const out = []; let pending = 0; const t0 = performance.now();
-const done = new Promise(res => { w.onmessage = (e) => {
+const done = new Promise(res => { w.onerror = (e) => res({ error: e.message || 'Speech worker crashed' }); w.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'ready') { window.device = m.device; start(); }
   if (m.type === 'load-error') res({ error: m.error });
@@ -32,13 +46,14 @@ const done = new Promise(res => { w.onmessage = (e) => {
 }; });
 let fed = false;
 function start() {
-  const seg = new Segmenter({ onSegment: (s) => { pending++; w.postMessage({ type: 'transcribe', id: pending, speaker: 'Them', language: '${language}', ...s }, [s.audio.buffer]); } });
-  for (let i = 0; i < pcm.length; i += 1600) seg.push(pcm.slice(i, i + 1600), 1000 + (i / RATE) * 1000);
+  const seg = new Segmenter({ onSegment: (s) => { pending++; w.postMessage({ type: 'transcribe', id: pending, speaker: 'Them', language: ${JSON.stringify(language)}, ...s }, [s.audio.buffer]); } });
+  for (const [i, frame] of frames.entries()) seg.push(frame, 1000 + i * 100);
   // trailing silence so the last utterance ends
-  for (let i = 0; i < 10; i++) seg.push(new Float32Array(1600), 1000 + (pcm.length / RATE) * 1000 + i * 100);
+  for (let i = 0; i < 10; i++) seg.push(new Float32Array(1600), 1000 + (frames.length + i) * 100);
   fed = true;
+  if (!pending) window.result = { error: 'The input produced no speech segments' };
 }
-w.postMessage({ type: 'load', model: '${model}' });
+w.postMessage({ type: 'load', model: ${JSON.stringify(model)} });
 window.result = await done;
 </script>`;
 
@@ -69,9 +84,12 @@ await new Promise(r => server.on('listening', r));
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 const p = await browser.newPage();
 p.on('console', m => { if (m.type() === 'error') console.error('page:', m.text()); });
-await p.goto(`http://127.0.0.1:${server.address().port}/`);
-const result = await p.waitForFunction(() => window.result, null, { timeout: 600000, polling: 1000 }).then(h => h.jsonValue());
+p.on('pageerror', err => console.error('page error:', err.message));
+await p.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'commit' });
+const result = await p.waitForFunction(() => window.result, null, { timeout: 120000, polling: 1000 }).then(h => h.jsonValue());
 await browser.close(); server.close();
 if (result.error) { console.error('FAILED:', result.error); process.exit(1); }
+if (!result.out.some(m => m.text?.trim())) { console.error('FAILED: Empty transcript'); process.exit(1); }
+if (language === 'arabic' && !result.out.some(m => /\p{Script=Arabic}/u.test(m.text))) { console.error('FAILED: No Arabic script in transcript'); process.exit(1); }
 console.log(`device=${result.device} segments=${result.out.length} time=${Math.round(result.ms / 1000)}s`);
 for (const m of result.out) console.log(`[${((m.at - 1000) / 1000).toFixed(1)}s] ${m.text} (${m.ms} ms)`);

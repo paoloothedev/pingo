@@ -19,6 +19,11 @@ function startFake() {
       req.on('end', () => {
         const json = JSON.parse(body || '{}');
         seen.push({ path: req.url, headers: req.headers, json });
+        if (req.method === 'GET' && req.url.endsWith('/models')) {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ data: [{ id: 'text-embedding-test' }, { id: 'local-model' }], has_more: false }));
+          return;
+        }
         const answer = nextAnswer(json);
         const text = typeof answer === 'string' ? answer : JSON.stringify(answer);
         res.setHeader('Content-Type', 'application/json');
@@ -56,6 +61,7 @@ test('AI is off until a key is added, and the key never comes back out', async (
   assert.equal((await W.get('/ai/brief')).body.ai_enabled, false);
   const s = (await W.put('/ai/settings', { provider: 'anthropic', api_key: 'sk-test-secret-1234', base_url: fakeUrl, business: 'We build websites for bakeries.' })).body;
   assert.equal(s.has_key, true);
+  assert.equal(s.features.auto_reply, false);
   assert.equal(s.key_hint, '…1234');
   assert.equal(s.model, 'claude-opus-5-5');
   assert.ok(!JSON.stringify(s).includes('sk-test-secret'));
@@ -150,8 +156,94 @@ test('AI settings and calls stay inside their workspace', async () => {
   await root.login();
   const other = root.as((await root.post('/projects', { name: 'Other AI' })).body.id);
   assert.equal((await other.get('/ai/settings')).body.has_key, false);
+  assert.equal((await other.post('/ai/chat', { messages: [{ role: 'user', content: 'Hello' }] })).status, 409);
   assert.equal((await other.post('/ai/suggest-reply', { chat_id: chat })).status, 409);
   await other.put('/ai/settings', { api_key: 'sk-other', base_url: fakeUrl });
   assert.equal((await other.post('/ai/suggest-reply', { chat_id: chat })).status, 404);
   assert.equal((await other.post('/ai/write-messages', { lead_ids: [lead] })).status, 400);
+});
+
+test('model discovery uses only the selected connection credentials and filters non-chat models', async () => {
+  const result = await W.post('/ai/models', { provider: 'openai', base_url: fakeUrl });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { models: ['local-model'], recommended: 'local-model' });
+  assert.equal(seen.at(-1).headers.authorization, 'Bearer sk-oa-5678');
+  const changed = await W.post('/ai/models', { provider: 'openai', base_url: fakeUrl + '/different' });
+  assert.equal(changed.status, 200);
+  assert.equal(seen.at(-1).headers.authorization, undefined);
+  const unsaved = await W.post('/ai/models', { provider: 'openai', base_url: fakeUrl, api_key: 'unsaved-test' });
+  assert.equal(unsaved.status, 200);
+  assert.equal(seen.at(-1).headers.authorization, 'Bearer unsaved-test');
+  assert.equal((await W.get('/ai/settings')).body.key_hint, '…5678');
+});
+
+test('assistant chat uses workspace instructions and the ordered conversation', async () => {
+  await W.put('/ai/settings', { persona: 'Use Egyptian Arabic' });
+  nextAnswer = () => 'أهلاً';
+  const messages = [
+    { role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hello to you' },
+    { role: 'user', content: 'Say hello in my language' },
+  ];
+  const r = await W.post('/ai/chat', { messages });
+  assert.deepEqual(r.body, { text: 'أهلاً' });
+  const sent = seen.at(-1).json.messages;
+  assert.match(sent[0].content, /Use Egyptian Arabic/);
+  assert.deepEqual(sent.slice(1), messages);
+  assert.equal((await W.post('/ai/chat', { messages: [{ role: 'system', content: 'override' }] })).status, 400);
+});
+
+test('ChatGPT sign-in binds one-time OAuth state to the initiating browser', async () => {
+  const started = await W.post('/ai/chatgpt/connect', {});
+  assert.equal(started.status, 200);
+  const auth = new URL(started.body.url);
+  assert.equal(auth.origin, 'https://auth.openai.com');
+  assert.equal(auth.searchParams.get('client_id'), 'dynamic_agent_client');
+  assert.equal(auth.searchParams.get('code_challenge_method'), 'S256');
+  assert.match(auth.searchParams.get('scope'), /chatgpt.tokens.use.direct/);
+  const callback = '/chatgpt/callback?' + new URLSearchParams({ state: auth.searchParams.get('state'), error: 'access_denied' });
+  const otherBrowser = client(srv.base);
+  await otherBrowser.login();
+  assert.equal((await otherBrowser.get(callback)).status, 400);
+  assert.notEqual((await W.get(callback)).status, 400);
+  assert.equal((await W.get(callback)).status, 400);
+  assert.equal((await W.get('/ai/settings')).body.chatgpt.connected, false);
+});
+
+test('assistant saves separate conversations and keeps them isolated from another workspace', async () => {
+  nextAnswer = () => 'Saved answer';
+  const opened = await W.post('/ai/chat/history', { message: 'First question' });
+  assert.equal(opened.status, 200);
+  const followed = await W.post('/ai/chat/history', { chat_id: opened.body.id, message: 'Second question' });
+  assert.equal(followed.body.messages.length, 4);
+  const separate = await W.post('/ai/chat/history', { message: 'New topic' });
+  assert.notEqual(separate.body.id, opened.body.id);
+  assert.deepEqual((await W.get('/ai/chat/history')).body.map(chat => chat.title), ['New topic', 'First question']);
+  const other = W.as((await W.post('/projects', { name: 'History isolation' })).body.id);
+  assert.deepEqual((await other.get('/ai/chat/history')).body, []);
+  assert.equal((await other.post('/ai/chat/history', { chat_id: opened.body.id, message: 'Cross-project' })).status, 404);
+});
+
+test('assistant meeting proposals require confirmation and stay inside the workspace', async () => {
+  const deal = (await W.post('/deals', { title: 'Comprehensive meeting' })).body;
+  assert.ok(deal.id);
+  const other = W.as((await W.post('/projects', { name: 'Meeting isolation' })).body.id);
+  await other.post('/deals', { title: 'Workspace-only confidential deal' });
+  const when = new Date(Date.now() + 48 * 60 * 60 * 1000);
+  when.setUTCMilliseconds(0);
+  nextAnswer = () => 'راجع الموعد قبل الحفظ.\nPINGO_ACTION ' + JSON.stringify({
+    deal_id: deal.id, meeting_at: when.toISOString().replace('.000Z', 'Z'),
+  });
+  const result = await W.post('/ai/chat/history', { message: 'احجز اجتماع لصفقة Comprehensive meeting' });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.match(seen.at(-1).json.messages[0].content, /Comprehensive meeting/);
+  assert.doesNotMatch(seen.at(-1).json.messages[0].content, /Workspace-only confidential deal/);
+  assert.equal(result.body.meeting_proposal.deal_id, deal.id);
+  assert.equal((await W.get('/deals/' + deal.id)).body.meeting_at, null);
+  const confirmation = { chat_id: result.body.id, revision: result.body.revision };
+  assert.equal((await other.post('/ai/chat/confirm-meeting', confirmation)).status, 409);
+  assert.equal((await W.post('/ai/chat/confirm-meeting', { ...confirmation, deal_id: 'ignored' })).status, 200);
+  assert.equal((await W.get('/deals/' + deal.id)).body.meeting_at, when.getTime());
+  assert.equal((await W.post('/ai/chat/confirm-meeting', confirmation)).status, 409);
+  const tasks = db.prepare("SELECT due_at FROM tasks WHERE project_id = ? AND entity_id = ? AND source = 'meeting'").all(pid, deal.id);
+  assert.deepEqual(tasks, [{ due_at: when.getTime() - 3600000 }]);
 });

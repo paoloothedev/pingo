@@ -34,7 +34,7 @@ function createModelStore({ dir, fetch, origin = 'https://huggingface.co', onPro
       try { if (await downloads.get(file) === 404) return new Response('Not found', { status: 404 }); }
       catch (err) { return new Response(`Download failed: ${err.message}`, { status: 502 }); }
     }
-    return new Response(Readable.toWeb(fs.createReadStream(file)), { headers: { 'Content-Length': String(fs.statSync(file).size), 'Content-Type': 'application/octet-stream' } });
+    return new Response(Readable.toWeb(fs.createReadStream(file)), { headers: { 'Content-Length': String(fs.statSync(file).size), 'Content-Type': 'application/octet-stream', 'Cross-Origin-Resource-Policy': 'same-origin' } });
   };
 }
 

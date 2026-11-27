@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react'
 import { PlusCircle, CalendarBlank, ListBullets, PaperPlaneTilt, ChatCircleDots } from '@phosphor-icons/react'
 import { getCampaigns, createCampaign } from '../api'
 import { canI } from '../permissions'
+import CampaignAutopilot from './CampaignAutopilot'
+import CampaignWeekly from './CampaignWeekly'
 import BroadcastJobs from './BroadcastJobs'
 import Sequences from './Sequences'
 import ContactPicker, { EMPTY_PICK, pickBody } from './ContactPicker'
@@ -68,6 +70,8 @@ export default function Campaigns({ refreshId, showToast, refresh, goView }) {
           <NewCampaign showToast={showToast} onCreated={(camp) => { setCreating(false); refresh(); goView(`campaigns/${camp.id}`) }} />
         )}
 
+        {canI('campaigns.view') && <CampaignAutopilot goView={goView} showToast={showToast} refresh={refresh} />}
+
         <section>
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-3">Your campaigns</h2>
           {campaigns && campaigns.length === 0 ? (
@@ -92,6 +96,8 @@ export default function Campaigns({ refreshId, showToast, refresh, goView }) {
             </div>
           )}
         </section>
+
+        {canI('campaigns.view') && <CampaignWeekly />}
 
         {canI('campaigns.view') && <Sequences showToast={showToast} goView={goView} refreshId={refreshId} />}
 

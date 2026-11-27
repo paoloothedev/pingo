@@ -4,6 +4,36 @@ import { getDB, logAudit } from '../db.js';
 import { checkPhones, getStatus } from '../whatsapp.js';
 import { applyWaResults, toRating, toCount } from '../lib/waCheck.js';
 
+function leadMatcher(db, projectId) {
+  const countryCode = db.prepare("SELECT value FROM settings WHERE project_id = ? AND key = 'country_code'").get(projectId)?.value || '';
+  const byPhone = db.prepare("SELECT id FROM leads WHERE phone = ? AND phone != '' AND project_id = ? ORDER BY created_at, id LIMIT 1");
+  const byName = db.prepare('SELECT id FROM leads WHERE name = ? AND project_id = ? ORDER BY created_at, id LIMIT 1');
+  return {
+    countryCode,
+    find: (name, phone) => (phone && byPhone.get(phone, projectId)) || byName.get(name, projectId),
+  };
+}
+
+export function reviewJobResults(job) {
+  const matcher = leadMatcher(getDB(), job.projectId);
+  return (job.results || []).map(r => ({
+    ...r,
+    existing: !!matcher.find(r.title || r.name || '(unnamed)', normalizePhone(r.phone || '', matcher.countryCode)),
+  }));
+}
+
+export function jobOutcomes(job) {
+  const ids = new Set(job.imported?.leadIds || []);
+  if (!ids.size) return null;
+  const db = getDB();
+  const projectId = job.projectId;
+  return db.prepare(`SELECT COUNT(*) AS contacts, SUM(COALESCE(l.last_inbound_at, 0) > 0) AS replied,
+    SUM(EXISTS (SELECT 1 FROM deals d WHERE d.project_id = l.project_id AND d.contact_id = l.id)) AS with_deals,
+    SUM(EXISTS (SELECT 1 FROM deals d WHERE d.project_id = l.project_id AND d.contact_id = l.id AND d.status = 'won')) AS won
+    FROM leads l JOIN json_each(?) imported ON imported.value = l.id WHERE l.project_id = ?`)
+    .get(JSON.stringify([...ids]), projectId);
+}
+
 export async function importJobResults(job, { skipDupes = true, selectedIndices, checkWhatsApp = false, userId = null } = {}) {
   const db = getDB();
   const projectId = job.projectId;
@@ -13,10 +43,9 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
     results = selectedIndices.map(i => job.results[i]).filter(Boolean);
   }
 
-  const settings = {};
-  const rows = db.prepare('SELECT key, value FROM settings WHERE project_id = ?').all(projectId);
-  for (const r of rows) settings[r.key] = r.value;
-  const countryCode = settings.country_code || '';
+  const { countryCode, find: findLead } = leadMatcher(db, projectId);
+  const leadIds = new Set();
+  const addedIds = [];
 
   const stage = db.prepare('SELECT id FROM stages WHERE project_id = ? ORDER BY sort_order LIMIT 1').get(projectId);
   const defaultStage = stage?.id || 'new';
@@ -36,7 +65,7 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
   const findCompanyByName = db.prepare('SELECT id FROM companies WHERE project_id = ? AND LOWER(name) = LOWER(?)');
   const insertCompany = db.prepare(`INSERT INTO companies (id, project_id, name, phone, website, domain, industry, address, notes, source, owner_id, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'gmaps', ?, ?, ?)`);
-  const linkCompany = db.prepare('UPDATE leads SET company_id = ? WHERE id = ?');
+  const linkCompany = db.prepare('UPDATE leads SET company_id = ? WHERE id = ? AND project_id = ?');
   const companyFor = (r, name, phone, website, notes) => {
     const existing = (phone && findCompanyByPhone.get(projectId, phone)) || findCompanyByName.get(projectId, name);
     if (existing) return existing.id;
@@ -45,9 +74,6 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
     insertCompany.run(id, projectId, name, phone || '', website || '', domain, r.category || '', r.address || '', notes, userId || null, now, now);
     return id;
   };
-
-  const findLeadByPhone = db.prepare("SELECT id FROM leads WHERE phone = ? AND phone != '' AND project_id = ?");
-  const findLeadByName = db.prepare('SELECT id FROM leads WHERE name = ? AND project_id = ?');
 
   const importTx = db.transaction(() => {
     for (const r of results) {
@@ -69,8 +95,12 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
       const leadStatus = phoneValid ? 'active' : 'dead';
 
       if (skipDupes) {
-        if (phone && findLeadByPhone.get(phone, projectId)) { skipped++; continue; }
-        if (findLeadByName.get(name, projectId)) { skipped++; continue; }
+        const existing = findLead(name, phone);
+        if (existing) {
+          leadIds.add(existing.id);
+          skipped++;
+          continue;
+        }
       }
 
       const leadId = 'lead_' + crypto.randomBytes(8).toString('hex');
@@ -85,7 +115,7 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
       );
       insertStageHistory.run(leadId, defaultStage, now);
       const social = /facebook|instagram|tiktok/i.test(website);
-      linkCompany.run(companyFor(r, name, phone, social ? '' : website, notes), leadId);
+      linkCompany.run(companyFor(r, name, phone, social ? '' : website, notes), leadId, projectId);
 
       if (isMaybeClosed(r)) {
         let closedTag = findTag.get('MaybeClosed', projectId);
@@ -97,6 +127,8 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
         insertTag.run(leadId, closedTag.id);
       }
 
+      leadIds.add(leadId);
+      addedIds.push(leadId);
       added++;
     }
   });
@@ -118,8 +150,8 @@ export async function importJobResults(job, { skipDupes = true, selectedIndices,
   }
 
 
-  job.imported = { added: (job.imported?.added || 0) + added, skipped, at: now };
-  return { added, skipped, total: results.length, waResults };
+  job.imported = { added: (job.imported?.added || 0) + added, skipped, at: now, leadIds: [...(job.imported?.leadIds || []), ...addedIds] };
+  return { added, skipped, total: results.length, waResults, lead_ids: [...leadIds] };
 }
 
 function isMaybeClosed(r) {

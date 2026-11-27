@@ -101,13 +101,13 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
 
   return (
     <div className="max-w-[1400px] mx-auto">
-      <div className="flex items-center justify-between mb-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6 rounded-2xl bg-pingo-ink px-5 py-5 text-white sm:px-7 sm:py-7">
         <div>
-          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">Dashboard</h1>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">Your outreach pipeline at a glance.</p>
+          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-white">Dashboard</h1>
+          <p className="text-sm text-pingo-mint/90 mt-1">Your outreach pipeline at a glance.</p>
         </div>
         <button onClick={() => goView('settings')}
-          className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors">
+          className="inline-flex items-center gap-1.5 px-3 min-h-11 rounded-lg text-xs font-medium border border-white/25 bg-white/10 text-white hover:bg-white/20 transition-colors">
           <GearSix size={12} />
           Customize Cards
         </button>
@@ -119,7 +119,7 @@ export default function Dashboard({ stats, loadStats, refreshId, goView, openLea
         variants={containerVariants}
         initial="hidden"
         animate="visible"
-        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 mb-8"
+        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 mb-6"
       >
         {generalCards.map(s => (
           <motion.div

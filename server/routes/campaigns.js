@@ -121,6 +121,7 @@ router.delete('/:id', requirePermission('campaigns.delete'), (req, res) => {
   const camp = db.prepare('SELECT name FROM campaigns WHERE id = ? AND project_id = ?').get(req.params.id, req.project.id);
   if (!camp) return res.status(404).json({ error: 'Campaign not found' });
   db.prepare('DELETE FROM campaign_leads WHERE campaign_id = ?').run(req.params.id);
+  db.prepare('DELETE FROM campaign_runs WHERE project_id = ? AND campaign_id = ?').run(req.project.id, req.params.id);
   db.prepare('DELETE FROM campaigns WHERE id = ? AND project_id = ?').run(req.params.id, req.project.id);
   logAudit('delete', 'campaign', req.params.id, camp.name, {}, req.project.id);
   res.json({ ok: true });

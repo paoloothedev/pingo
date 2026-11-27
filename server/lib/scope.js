@@ -2,9 +2,9 @@ import { getDB } from '../db.js';
 
 // Tables that carry project_id directly. Whitelisted because the name is interpolated into SQL.
 const SCOPED = new Set([
-  'leads', 'campaigns', 'stages', 'tags', 'message_templates', 'broadcast_jobs',
+  'leads', 'campaigns', 'campaign_runs', 'campaign_run_leads', 'stages', 'tags', 'message_templates', 'broadcast_jobs',
   'clients', 'email_campaigns', 'import_logs', 'companies',
-  'pipelines', 'pipeline_stages', 'deals', 'wa_inbox_chats', 'wa_inbox_messages', 'activities', 'tasks', 'sequences', 'sequence_enrollments',
+  'pipelines', 'pipeline_stages', 'deals', 'wa_inbox_chats', 'wa_inbox_messages', 'activities', 'tasks', 'task_push_devices', 'task_push_deliveries', 'sequences', 'sequence_enrollments', 'scheduled_followups',
 ]);
 
 function checkTable(table) {

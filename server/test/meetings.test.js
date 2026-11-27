@@ -106,3 +106,47 @@ test('meetings stay inside their workspace', async () => {
   assert.equal((await A.post('/meetings', { lead_id: other })).status, 404, "another workspace's contact can't be linked");
   assert.equal((await A.put(`/meetings/${m.id}`, { lead_id: other })).status, 404);
 });
+
+test('log an external meeting with a past date, notes and transcript', async () => {
+  const started = Date.now() - 120 * 86400000;
+  const input = { external: true, title: 'Outside Pingo', started_at: started, lead_id: lead,
+    url: 'https://meet.example.test/123', notes: 'Agreed to a follow-up call', transcript: 'Discussed an external meeting' };
+  const saved = await A.post('/meetings', input);
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.started_at, started);
+  assert.equal(saved.body.platform, 'external');
+  assert.equal(saved.body.status, 'summarized');
+  const detail = await A.get(`/meetings/${saved.body.id}`);
+  assert.equal(detail.body.notes.summary, input.notes);
+  assert.equal(detail.body.segments[0].text, input.transcript);
+  assert.equal((await A.post('/meetings', { ...input, lead_id: other })).status, 404);
+  assert.equal((await B.get(`/meetings/${saved.body.id}`)).status, 404);
+});
+
+test('voice files can be uploaded and played only inside their workspace', async () => {
+  const m = (await A.post('/meetings', { external: true, title: 'Voice meeting', started_at: Date.now() - 1000 })).body;
+  const login = await fetch(srv.base + '/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'admin' }),
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const url = srv.base + `/meetings/${m.id}/audio`;
+  const wav = Buffer.alloc(44);
+  wav.write('RIFF', 0); wav.write('WAVE', 8);
+  const upload = (projectId, bytes) => {
+    const data = new FormData();
+    data.append('file', new Blob([bytes]), 'meeting.wav');
+    return fetch(url, { method: 'POST', headers: { Cookie: cookie, 'X-Project-Id': projectId }, body: data });
+  };
+  assert.equal((await upload(B.projectId, wav)).status, 404);
+  assert.equal((await upload(A.projectId, '<script>alert(1)</script>')).status, 400);
+  assert.equal((await upload(A.projectId, wav)).status, 200);
+  const details = (await A.get(`/meetings/${m.id}`)).body;
+  assert.equal(details.audio_name, 'meeting.wav');
+  assert.equal(details.audio_key, undefined);
+  const audio = await fetch(url + `?project=${A.projectId}`, { headers: { Cookie: cookie, Range: 'bytes=0-3' } });
+  assert.equal(audio.status, 206);
+  assert.match(audio.headers.get('content-type'), /audio\/wav/);
+  assert.equal(await audio.text(), 'RIFF');
+  assert.equal((await B.get(`/meetings/${m.id}/audio`)).status, 404);
+});
